@@ -1,6 +1,6 @@
 # Entities: u1-import-api
 
-Sources: `functional-design-questions.md` Q1–Q6 (orchestrator-selected, confirmed in the consolidated summary); `../../../inception/domain-design/components.md` (entities PropertyImport, ImportUsageRecord, MonthlyImportSpend, GuideContent, and its review findings R-01 to R-06); `../../../inception/contract-design/contract-summary.md` (C1 schemas, C3 port; review R-01 to R-06); `../../../inception/user-stories/stories.md` (SR1, SR2, AC8.1.2); `../../../inception/refined-mockups/memory.md` (assumptions R-01 to R-03).
+Sources: `functional-design-questions.md` Q1–Q10 (orchestrator-selected, confirmed in the consolidated summary of 2026-12-26); `../../../inception/domain-design/components.md` (entities PropertyImport, ImportUsageRecord, MonthlyImportSpend, GuideContent, and its review findings R-01 to R-06); `../../../inception/contract-design/contract-summary.md` (C1 schemas, C3 port; review R-01 to R-06); `../../../inception/user-stories/stories.md` (SR1, SR2, AC8.1.2); `../../../inception/refined-mockups/memory.md` (assumptions R-01 to R-03).
 
 The YAML block is the source of truth. Logical types are technology-agnostic: `identifier`, `text`, `integer`, `decimal`, `boolean`, `timestamp` (UTC instant), `date`, `month-key` (`YYYY-MM`, UTC), `enum`, `list<…>` and named value objects. Nothing here names a database, framework or language.
 
@@ -58,7 +58,7 @@ entities:
         type: text
         required: true
         min: 1
-        max: 20000 for text; bounded by the extracted-text ceiling (set in NFR design) for pdf
+        max: 45000 (BR1.15); pasted text is at most 20000 before codes are replaced
         constraints:
           - every detected code occurrence replaced by its SR1 token (BR2.8)
           - contains no code value as a substring (BR2.8, BR2.11)
@@ -256,7 +256,7 @@ entities:
     kind: entity
     persisted: true
     description: >-
-      The spend ledger entry for one model call actually sent, across all attempts of an import. Its own
+      The spend ledger entry for one model call, charged before it is sent, across all attempts of an import. Its own
       record, rather than an item inside the usage record, so that settlement is one conditional update on
       settled = false (BR8.6, functional-design review R-06). Holds amounts and token counts only.
     identifier: [usageRecordId, attemptNumber, callIndex]
@@ -269,7 +269,7 @@ entities:
       - {name: settled, type: boolean, required: true, default: false, constraints: [changes from false to true at most once, by a conditional update on settled = false (BR8.6)]}
       - {name: inputTokens, type: integer, required: false, default: null, min: 0}
       - {name: outputTokens, type: integer, required: false, default: null, min: 0}
-      - {name: chargedCostUsd, type: decimal, required: true, min: 0, constraints: [equals provisionalCostUsd until settled, then the cost of the reported tokens]}
+      - {name: chargedCostUsd, type: decimal, required: true, min: 0, constraints: ["equals provisionalCostUsd until settled, then the cost of the reported tokens; zero for a call refused by the service or never sent (BR8.6)"]}
       - {name: outcome, type: enum, required: false, allowed_values: [ok, EMPTY, TRUNCATED, REFUSED, OFF_SCHEMA, TOOL_CALL, THROTTLED, TIMEOUT, UNAVAILABLE]}
       - {name: createdAt, type: timestamp, required: true}
     entity_constraints:
@@ -289,8 +289,8 @@ entities:
     kind: entity
     persisted: true
     description: >-
-      The per-account, per-UTC-month counter that makes the monthly limit one atomic
-      check-and-reserve (Q3, domain design R-04). Added in functional design; see Assumptions in functional-spec.md.
+      The per-account, per-UTC-month counters that make the monthly limit and the cap on failed charged
+      attempts one atomic check-and-reserve (Q3, Q9, domain design R-04). Added in functional design; see Assumptions in functional-spec.md.
     identifier: [accountId, monthKey]
     attributes:
       - name: accountId
@@ -308,6 +308,12 @@ entities:
         min: 0
         max: 5
         constraints: [changed only by the conditional reserve (only when below 5) and by releases, never below 0]
+      - name: failedPaidAttempts
+        type: integer
+        required: true
+        default: 0
+        min: 0
+        constraints: ["attempts that gave their count back after a call that still carries a cost; raised by one only in the update that releases the count; never lowered; a reserve needs it below 10 (BR8.13)"]
     entity_constraints:
       - Unique (accountId, monthKey).
       - countedImports equals the number of ImportUsageRecord rows with the same accountId and monthKey whose countsTowardsLimit is true.
@@ -504,13 +510,13 @@ value_objects:
   - name: ReviewDetails
     description: Property details as read and edited. Null means not stated or left empty. There is no Wi-Fi password value.
     attributes:
-      - {name: address, type: text, required: false}
+      - {name: address, type: text, required: false, constraints: ["the reading never puts a town, area or region alone here (BR3.4)"]}
       - {name: checkInTime, type: text, required: false, constraints: ["HH:MM, 00:00 to 23:59"]}
       - {name: checkOutTime, type: text, required: false, constraints: ["HH:MM, 00:00 to 23:59"]}
       - {name: wifiNetwork, type: text, required: false, max: 120, constraints: [never a code (BR2.6)]}
       - {name: wifiPasswordToken, type: text, required: false, constraints: [a token of this import or null; an edit may clear it, never set a different one (BR6.4)]}
       - {name: petsAllowed, type: boolean, required: false, constraints: [null is Not stated]}
-      - {name: smokingAllowed, type: boolean, required: false, constraints: [null is Not stated]}
+      - {name: smokingAllowed, type: boolean, required: false, constraints: [null is Not stated, false when allowed only outside]}
       - {name: partiesAllowed, type: boolean, required: false, constraints: [null is Not stated]}
       - {name: hostName, type: text, required: false}
       - {name: hostEmail, type: text, required: false}
@@ -528,7 +534,7 @@ value_objects:
       - {name: text, type: text, required: true, min: 1, constraints: [may hold tokens, same rule as a section body]}
 
   - name: SourceSpanEntry
-    description: Where one item came from in redactedText.
+    description: Where one item came from in redactedText, found by the product itself where it can (BR3.8).
     attributes:
       - {name: key, type: text, required: true, constraints: [a ReviewDetails field name, or a section or unplaced item id]}
       - {name: start, type: integer, required: true, min: 0}
@@ -567,9 +573,9 @@ transient:
 |---|---|---|---|
 | PropertyImport | new | ImportStore | The one import per property: redacted text, result, review, token metadata, attempt number, version, current-attempt timestamps |
 | ImportUsageRecord | new | ImportUsage | Content-free record per import: outcome, counting flag, model-call charges, start, reading-finished and saved milestones; outlives import and property |
-| AccountImportMonth | new (added here) | ImportUsage | Per-account, per-month counter for the one atomic check-and-reserve |
+| AccountImportMonth | new (added here) | ImportUsage | Per-account, per-month counters for the one atomic check-and-reserve: counted imports and failed charged attempts |
 | MonthlyImportSpend | new | ImportUsage | Product-wide monthly spend estimate with the one-time alert and pause claims |
-| ModelCallCharge | new (own record since review R-06) | ImportUsage | One sent model call's provisional and settled charge, settled at most once by a conditional update |
+| ModelCallCharge | new (own record since review R-06) | ImportUsage | One model call's provisional and settled charge, settled at most once by a conditional update |
 | GuideContent | changed | Guide | Gains `firstPublishedAt`, set once; Save appends to its `sections` list under a row lock |
 | Property, OnboardingProgress, Account | existing, referenced | Property, Onboarding, Identity | Merge target, step advance, ownership and cascade |
 
