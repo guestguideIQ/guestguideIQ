@@ -1,7 +1,8 @@
 # Component Inventory — `guestguideiq-app`
 
-**Derived from** two passes:
-- The **focused scan of 2026-09-30** at `ce69629`. It verified the components `persistence` (schema only), `poi`, `guide`, `guestcontext`, `destination`, `locality` and `guestaccess`.
+**Derived from** three passes:
+- The **focused scan of 2026-10-17** at `80ca393` (intent `261014-guide-import-wizard`). It verified `onboarding`, `guide`, `property`, `chat`, `jobs`, `app-runtime`, `persistence` (the property, onboarding, guide-content, guide-section and media models), `infra-u1` (`infra/lib/` only) and `ci-pipeline` (`ci.yml` only).
+- The **focused scan of 2026-09-30** at `ce69629`. It verified `poi`, `guestcontext`, `destination`, `locality` and `guestaccess`, which were **not re-verified at `80ca393`**, plus the places parts of `guide` and `persistence`.
 - The **prior full scan** at `76d190d`, preserved for the rest and marked *(carried forward, not re-verified)*.
 
 The `###` headings below are the canonical component names that the scope block in `reverse-engineering-timestamp.md` uses. Endpoint contracts are in `api-documentation.md`.
@@ -15,7 +16,132 @@ Components carried forward keep the prior scan's assessment, which may be stale.
 
 ---
 
-## Domain components verified at `ce69629`
+## Components verified at `80ca393`
+
+### onboarding
+
+**Health**: at-risk for intent `261014-guide-import-wizard`. The step machine is sound and tested; the import step is a stub contract and is locked after onboarding.
+
+**Responsibility**:
+- The per-property onboarding step machine (`src/onboarding/service.ts`): `property_basics`, `content_source`, `content_review`, `confirm`, then completion. `assertStep` returns `409 CONFLICT` out of order (`:76-80`).
+- The "PDF" import (`importFromPdf`, `:121-134`): accepts already-extracted `{ succeeded, sections? }`, writes sections through `guide.setSections` on success, and advances either way.
+- Property details (`propertyRoutes.ts`, `propertyDetails.ts`): `GET` and `PATCH /v1/properties/:propertyId`, rename, `parsePropertyDetails` (`:83`) and `assertPairedFields` (`:181`).
+- Its repository (`repository.ts`) reads and advances `OnboardingProgress` and reads and updates `Property` detail columns.
+
+**Depends on**: `guide` (the `GuideRepository` port: `ensureExists`, `setSections`), `persistence`, `auth` (`authenticate`, `requireOwnership`), `property` (the ownership lookup).
+
+**Depended on by**: `app-runtime` (route registration and wiring).
+
+**Notes**:
+- No per-section validation on import: no type, length or count checks.
+- The import overwrites every existing section.
+- No route returns a property to `content_source`, so a host who has finished onboarding cannot use the import.
+- `wifiPassword` is stored and returned in clear text; there is no field for door or alarm codes.
+- `OnboardingStep` is a Postgres enum; a new step needs a migration.
+
+### property
+
+**Health**: healthy.
+
+**Responsibility**:
+- Property creation (`POST /v1/properties`), with the locality resolved from the request's own host, never the body (BR1.2).
+- Per-property billing (`PATCH /v1/properties/:propertyId/billing`, through `PropertyBillingService` in `service.ts`).
+- The ownership directory (`ownership.ts`): `PropertyOwnershipLookup`, `PropertyDirectory` (`createPrismaPropertyDirectory`, `:46`) and `assertOwnership` (`:89`), which back the `requireOwnership` guard in `src/auth/middleware.ts:48`.
+
+**Depends on**: `persistence`, `locality` (`resolveTenantHost` and `LocalityService`), `auth` (`authenticate`, `requireOwnership`).
+
+**Depended on by**: every property-scoped route module through `requireOwnership`, including `onboarding`, `guide` and `guestaccess`.
+
+**Notes**: deleting a `Property` cascades to `GuideContent`, `GuideSection` and `OnboardingProgress`. A new draft or import table should cascade the same way.
+
+### chat
+
+**Health**: degraded for any AI use. The port exists; no implementation does anything.
+
+**Responsibility**: the `ChatProvider` port (`src/chat/provider.ts`): `reply(message, GroundingContext)` returning `{ text }`, plus `NullChatProvider`, which always throws `ChatProviderNotConfiguredError`.
+
+**Depends on**: nothing external. No AI SDK is installed.
+
+**Depended on by**: `chatmodule` (the guest chat service, skimmed) and `app-runtime` (`resolveChatProvider`, `src/wiring.ts:61-67`).
+
+**Notes**:
+- `resolveChatProvider` throws at startup for any value other than `"null"`.
+- The port is chat-shaped, not extraction-shaped; a document reader needs its own port.
+- The consuming `chatmodule` echoes `lastError.message` to the client and has no real timeout (TD-32, TD-33).
+
+### jobs
+
+**Health**: healthy for what it does; it is not a general background mechanism.
+
+**Responsibility**: `src/jobs/expireEvents.ts`, a standalone entry point that flips `expiryStatus` on events whose last day has ended (BR6.2). EventBridge runs it hourly as a Fargate `RunTask` on the migration task definition, with the command `node dist/jobs/expireEvents.js` and two retries.
+
+**Depends on**: `event` (`sweepExpired`), `persistence`.
+
+**Depended on by**: `infra-u1` (the schedule).
+
+**Notes**:
+- It is one scheduled runner by design, because an in-process timer would run on every one of 2 to 6 tasks (the file's own comment).
+- There is no queue, worker or job table.
+- `vitest.config.ts` excludes `src/jobs/**` from coverage, so worker code placed here would carry no coverage gate (TD-35).
+
+### app-runtime
+
+**Health**: at-risk for the import intent: body size, redaction and client-address gaps.
+
+**Responsibility**:
+- `src/app.ts`: the public Fastify instance (`:122`), CORS from config (methods `GET`, `POST`, `PATCH`, `DELETE`, `OPTIONS`), the rate-limit `preHandler`, route registration and the error handler, which renders the `{ error: { code, message, details? } }` envelope and logs `{ err }` (`:280, 293`).
+- `src/config.ts`: environment parsing, including `CHAT_PROVIDER` (default `"null"`, `:122`), `ALLOWED_ORIGINS` and `ALLOWED_ORIGIN_SUFFIXES` (`:129-130`) and `OTEL_ENABLED` (default false, `:133`).
+- `src/wiring.ts`: the single composition root, including the in-memory rate-limit store and `resolveChatProvider`.
+- `src/lib/logger.ts`: `LOG_REDACT_PATHS` (`:13-24`) and `createLogger`.
+- `src/lib/errors.ts`: `AppError` and its subclasses, and `toErrorEnvelope`.
+- `src/lib/otel.ts`: `startTracing`, opt-in.
+
+**Depends on**: every domain component (construction), `ratelimit` (skimmed), `auth` *(carried forward)*.
+
+**Depended on by**: `src/server.ts` (skimmed), which binds the public and internal listeners.
+
+**Notes**:
+- No `bodyLimit` (1 MiB default) and no multipart parser.
+- No `trustProxy`, so `request.ip` is the ALB's address.
+- Redaction misses `wifiPassword`, `*.wifiPassword`, nested `*.*.password`, and any guide or import text.
+- No CSP or helmet (from `ce69629`, unchanged as far as `src/app.ts` shows).
+
+### infra-u1
+
+**Health**: at-risk for the import intent: no Bedrock grant, no WAF on the public ALB, a 60-second ALB idle timeout.
+
+**Scope of this verification**: `infra/lib/backend-api-stack.ts` only. `infra/bin/backend-api.ts` was skimmed for the region default (`us-east-1`).
+
+**Responsibility**: the `GuestGuideIQ-BackendApi-<env>` stack: VPC with one NAT gateway, RDS PostgreSQL 16 (30-day backups), the one-month log group, the public Fargate service and ALB (2 to 6 tasks, circuit breaker), the `admin-api` sidecar and its WAF-protected ALB, the migration task definition, the hourly EventBridge sweep and alarms.
+
+**Depends on**: the root `Dockerfile` (`runtime` and `migrate` targets).
+
+**Depended on by**: `ci-pipeline` (CDK synth, Checkov, `deploy-production`).
+
+**Notes**: line references are in `architecture.md` § Deployment Topology.
+
+### ci-pipeline
+
+**Health**: healthy as a merge gate; deploy gating is deliberately reduced.
+
+**Scope of this verification**: `.github/workflows/ci.yml` only. `load-locality-content.yml` was observed by name.
+
+**Responsibility**:
+- Job `backend-api`: lint, format check, typecheck, build, `prisma migrate deploy` on a real Postgres, seed smoke test twice, tests with the 80 % lines gate, `npm audit --audit-level=high`, gitleaks, Semgrep, CDK synth, Checkov. All blocking.
+- Job `admin-api`: a parallel gate set.
+- `deploy-staging` and `integration-test-staging`: skip behind `STAGING_ENABLED`.
+- `deploy-production`: manual `workflow_dispatch` only; `environment: production` scopes the OIDC subject and is not a reviewer gate.
+- `smoke-test-production`: `scripts/smoke-test.mjs` against `https://api.guestguideiq.com`.
+
+**Depends on**: `infra-u1`, the root package scripts.
+
+**Depended on by**: nothing in code; it gates every merge and deploy.
+
+**Notes**: any new runtime dependency for the import (an AWS SDK client, a PDF parser, a multipart plugin) must pass `npm audit --audit-level=high` and the scanners.
+
+---
+
+## Domain components verified at `ce69629` (not re-verified at `80ca393`, except where a component notes it)
 
 ### poi
 
@@ -43,7 +169,16 @@ Components carried forward keep the prior scan's assessment, which may be stale.
 
 ### guide
 
-**Health**: at-risk, because it projects without coordinates and still reads the deprecated favourite list.
+**Health**: at-risk, because it projects without coordinates, still reads the deprecated favourite list, and stores sections in a deprecated single-copy JSON column.
+
+**Re-verified at `80ca393`** for sections, publish state and routes (`src/guide/` was analyzed in full). The places projection details below are from `ce69629`.
+
+**Section handling (verified at `80ca393`)**:
+- `setSections` (`repository.ts:51-57`) replaces the whole `GuideContent.sections` JSON array and leaves `publishStatus` alone, so sections have one copy shared by the owner and guest views.
+- `updateSections` (`service.ts:412-420`) checks only `Array.isArray`.
+- Owner and guest reads both return `record.sections` (`service.ts:291, 395`).
+- Nothing in `src/` reads or writes the `GuideSection` table. `repository.ts:6` exports a TypeScript type of the same name for the JSON element.
+- `importedPrice.ts` is new since `ce69629` (the imported-price fallback shown to guests, HEAD commit #72); it is outside this intent.
 
 **Responsibility**:
 - The guide aggregate: sections, publish state and favourites.
@@ -134,7 +269,19 @@ Components carried forward keep the prior scan's assessment, which may be stale.
 
 **Health**: at-risk for this intent. The schema supports the filters, but the production content does not populate them.
 
-**Scope of this verification**: `prisma/schema.prisma` was analyzed deeply. Migrations were skimmed. Adapter bodies were covered only within the analyzed modules.
+**Scope of this verification**: `prisma/schema.prisma` was analyzed deeply at `ce69629` for the places models, and again at `80ca393` for the `Property`, `OnboardingProgress`, `GuideContent`, `GuideSection` and `Media` models and the model and enum list. Migrations were skimmed. Adapter bodies were covered only within the analyzed modules.
+
+**Guide-import models (verified at `80ca393`)**:
+
+| Model | Key fields | Lines |
+|---|---|---|
+| `Property` | `wifiNetwork`, `wifiPassword` (`VarChar(120)`, clear text, guest-visible), arrival times, house rules, host contact, paired `latitude`/`longitude`; no field for door or alarm codes | `:146-200` |
+| `OnboardingProgress` | per property; `currentStep` (enum `OnboardingStep`), `completedAt`; cascades from `Property` and `Account` | `:287-292` (enum), `:306-318` |
+| `GuideContent` | `sections Json @default("[]")`, **live** and marked "DEPRECATED [v2]: replaced by GuideSection. Dual-write until readers move."; `publishStatus`; deprecated `favoritedPOIIds`; cascades from `Property` | `:327-342` |
+| `GuideSection` | `slug` (unique per property), `title` VarChar 200, `body` Text, `category`, `position`, `isPublished`, `media`; cascades from `Property`; **no reader or writer** | `:1250-1268` |
+| `Media` | media rows, including those attached to `GuideSection` | `:1207` |
+
+No draft, import-job or usage-counter table exists. There are 32 `model` blocks and 16 migration directories at `80ca393`.
 
 **Responsibility**: the relational model in PostgreSQL, which has **no PostGIS** (`schema.prisma:433-437`). There were 32 models at `ce69629` (a count only). These are the models relevant to the intent:
 
@@ -162,7 +309,7 @@ Components carried forward keep the prior scan's assessment, which may be stale.
 
 ## Modules observed at `ce69629` but not analyzed
 
-The architect saw `hostnote/` (the legacy `HostNote` repository), `property/` (`ownership.ts`, `routes.ts`, `service.ts`) and `jobs/` (`expireEvents.ts`) in a directory listing. They were not analyzed, so they have no heading here. Promote them to components in a later scan.
+`hostnote/` (the legacy `HostNote` repository) was seen in a directory listing and has not been analyzed, so it has no heading here. `property/` and `jobs/` were promoted to components at `80ca393` (above).
 
 ---
 
@@ -171,10 +318,6 @@ The architect saw `hostnote/` (the legacy `HostNote` repository), `property/` (`
 ### identity
 
 Account lifecycle and owner authentication: signup, login, password reset and token rotation. At `76d190d`, reset tokens were discarded.
-
-### onboarding
-
-The property-setup state machine. At `ce69629` the developer skimmed `propertyDetails.ts`, which writes the property's paired `latitude`/`longitude` (`:148-195`). This is the only product write path for any coordinate.
 
 ### event
 
@@ -196,21 +339,13 @@ Three unauthenticated marketing intake endpoints.
 
 The u2 ops back office, a pure HTTP delegation into u1's internal API. At `ce69629` it was skimmed only: its POI route does not write coordinates, hours or price.
 
-### app-runtime
-
-The two Fastify instances, CORS, the rate-limit `preHandler`, the error envelope, config and wiring. At `ce69629` `src/config.ts` was skimmed: it has only Google OAuth keys and no map key. `src/app.ts` has no CSP or helmet.
-
 ### auth
 
 JWT signing and verification, `authenticate`, `requireStayToken`, and the per-process refresh-token store (at `76d190d`).
 
 ### ratelimit
 
-Token-bucket limits, per process (at `76d190d`).
-
-### infra-u1
-
-The u1 CDK app (`dev`, `staging`, `production`).
+Token-bucket limits, per process. Skimmed at `80ca393`: `InMemoryRateLimitStore` (`src/ratelimit/memoryStore.ts`) still keeps buckets in process memory, and `keyByClientIp` keys on `request.ip`, which is the ALB's address because `trustProxy` is unset. No per-account or per-property limiter exists.
 
 ### infra-u2
 
@@ -218,7 +353,35 @@ The u2 CDK app. At `76d190d` it was not deployable because of missing SSM parame
 
 ---
 
-## Dependency graph for the analyzed area (verified at `ce69629`)
+## Dependency graph for the guide-import area (verified at `80ca393`)
+
+```mermaid
+graph TD
+  RT["app-runtime"] --> ONB["onboarding"]
+  RT --> GD["guide"]
+  RT --> PRP["property"]
+  RT --> CH["chat"]
+  ONB --> GD
+  ONB --> PRP
+  GD --> PRP
+  CM["chatmodule - skimmed"] --> CH
+  JOB["jobs"] --> EV["event - carried forward"]
+  ONB --> P["persistence"]
+  GD --> P
+  PRP --> P
+  JOB --> P
+  INF["infra-u1"] -.->|"schedules"| JOB
+  CI["ci-pipeline"] -.->|"synth and deploy"| INF
+```
+
+*Text fallback*:
+- `app-runtime` constructs and registers `onboarding`, `guide`, `property` and the `chat` provider.
+- `onboarding` writes sections through `guide`'s repository port and checks ownership through `property`.
+- `guide` routes check ownership through `property`.
+- `chatmodule` is the only consumer of `chat`.
+- `jobs` calls the `event` service's sweep and is scheduled by `infra-u1`, which `ci-pipeline` synthesizes and deploys.
+
+## Dependency graph for the places area (verified at `ce69629`)
 
 ```mermaid
 graph TD

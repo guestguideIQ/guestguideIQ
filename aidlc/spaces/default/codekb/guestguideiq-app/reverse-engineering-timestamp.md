@@ -5,80 +5,91 @@
 | Field | Value |
 |---|---|
 | **Repo analyzed** | `guestguideiq-app`, the sibling of `aidlc/` at the workspace root (`C:\Projects\guestguideIQ\guestguideiq-app`) |
-| **Reverse engineering performed** | 2026-09-30 |
-| **Analysis commit** | `ce696291ac9493578dd356d189437b941199645d` ("Migrate on the exact image that ships, and check it", committed 2026-09-27). The working tree was clean. |
-| **Source fingerprint at snapshot** | `git:49135e73b66e6e3474163f359e2e5db57cb52dd5`, over the seven analyzed paths below. The minted fingerprint matches it. |
-| **Scan breadth** | **Focused scan.** The pre-scan snapshot paths were `prisma/schema.prisma`, `src/poi/`, `src/guide/`, `src/guestcontext/`, `src/destination/`, `src/locality/` and `src/guestaccess/`. |
-| **Prior store verdict** | **STALE.** The previous store was a full scan at `76d190d` for intent `260907-frontend-app`, and its analyzed paths have changed since. The human chose **Focused scan** over Full rescan. |
-| **Intent** | `260927-places-filters`: filters, distance, "open now", price and a map view for the guest Places tab, plus the host's places panel |
-| **Pipeline** | Link 1 is the developer focused scan (`intents/260927-places-filters/inception/reverse-engineering/developer-scan-guestguideiq-app.md`). Link 2 is the architect synthesis (this run), merged into the existing store. |
+| **Reverse engineering performed** | 2026-10-17 |
+| **Analysis commit** | `80ca393c25b01896b09d3dda4b761b2cab069538` ("Show a place's imported price to guests when nobody wrote one (#72)", committed 2026-10-11). The working tree was clean. |
+| **Minted fingerprint** | `5551065db5e215a011ad75a025c416b451cf42cd`, over the fifteen analyzed paths below |
+| **Scan breadth** | **Focused scan.** The pre-scan snapshot paths were `src/onboarding`, `src/guide`, `src/property`, `src/chat`, `src/lib`, `src/jobs`, `src/app.ts`, `src/config.ts`, `src/wiring.ts`, `prisma/schema.prisma`, `package.json`, `infra/lib` and `.github/workflows`. Every analyzed path below lies inside that set. |
+| **Prior store verdict** | **STALE.** The previous store was a focused scan at `ce69629` for intent `260927-places-filters`, and its analyzed paths have changed since. The orchestrator chose **Focused scan**, merging into the existing store. |
+| **Intent** | `261014-guide-import-wizard`: a host imports an existing house guide (a PDF or pasted listing text), has it read into guide sections and property details, reviews a draft, and keeps codes out of it |
+| **Pipeline** | Link 1 is the developer focused scan (`intents/261014-guide-import-wizard/inception/reverse-engineering/developer-scan-guestguideiq-app.md`). Link 2 is the architect synthesis (this run), merged into the existing store. |
 
 ## How This Store Was Merged
 
 This is a **focused merge into a STALE store**. Per the stage rules:
 
-- **Updated or extended from this run.** These sections are verified at `ce69629`: every section about places, POI categories, opening hours, price profiles, host curation (`PropertyListing` stance), the guest stay payload, the owner catalogue (`GET /v1/pois`), the owner stay-link supply side, timezone resolution, the geo helpers, and the data model in `prisma/schema.prisma`.
-- **Preserved from the prior store.** Sections outside the scanned area describe the repository **as of `76d190d` (2026-09-07)**. They were not re-verified. The repository has changed a lot since then: the module list, the model count and the migration count have all grown. Each preserved section therefore carries a banner. The Scope of Analysis block below demotes the prior deep coverage to `shallow`.
-- **Known-superseded prior claims are corrected in place, not silently kept.** The main ones are these:
-  - "No endpoint creates a `Stay`" (old TD-19 and old A.9). **This is superseded:** `POST /v1/stays` exists at `src/guestaccess/routes.ts:53`.
-  - "The guest cannot resolve favourited items". **This is superseded:** the guest payload now carries full `favoritedPOIs[]`.
-  - "11 entities, one migration". **This is superseded:** the architect counted 32 `model` blocks and 16 migration directories at `ce69629`. That is a count only; the models outside the scanned area were not analyzed.
-  - The old `GET /v1/pois` shape. **This is superseded:** the endpoint now takes `?propertyId=` and adds `address` and `hostAdded`.
+- **Updated or extended from this run, verified at `80ca393`:** onboarding (routes, step machine, the "PDF" import, property details), guide section storage and routes, property creation, billing and ownership, the `ChatProvider` port, logging, redaction and the error envelope, config and the composition root, the scheduled job, the u1 CDK stack, the CI workflow, `package.json`, and the property, onboarding, guide-content, guide-section and media models in `prisma/schema.prisma`. New components `property`, `chat`, `jobs` and `ci-pipeline` were added to `component-inventory.md`; `onboarding`, `app-runtime` and `infra-u1` moved from "carried forward" to verified.
+- **Preserved from the prior store.** The places material verified at `ce69629` (`poi`, `guestcontext`, `destination`, `locality`, `guestaccess`, and the places parts of `guide` and `persistence`) is kept with banners saying it was **not re-verified at `80ca393`**. Material carried forward from `76d190d` keeps its existing banners. The Scope of Analysis block below demotes the prior deep coverage to `shallow`.
+- **Known-superseded prior claims are corrected in place, not silently kept.** The main ones:
+  - "Onboarding under `/v1/onboarding/*`". **Superseded:** onboarding is per property under `/v1/properties/:propertyId/onboarding/*` (`api-documentation.md` A.3).
+  - "Production deploy gated on a required reviewer". **Superseded:** `environment: production` is a label scoping the OIDC subject; the manual `workflow_dispatch` is the checkpoint (`code-quality-assessment.md` § CI/CD).
+  - "Staging and post-deploy jobs are `echo` placeholders". **Superseded:** the staging jobs skip behind `STAGING_ENABLED`, and `smoke-test-production` runs a real script.
+  - "`@typescript-eslint` 7". **Superseded:** ^8.71.1.
+  - "`property/` and `jobs/` observed but not analyzed". **Superseded:** both are analyzed components now.
+  - "Whether redaction covers `property.wifi.password` was not verified". **Now verified:** it does not (TD-31).
 
 ## Verification Depth
 
-**1. Analyzed deeply by the developer at `ce69629`:** `prisma/schema.prisma`, `src/poi/`, `src/guide/`, `src/guestcontext/`, `src/destination/`, `src/locality/` and `src/guestaccess/`. Every claim was checked against source; the developer did not rely on the stale store.
+**1. Analyzed deeply by the developer at `80ca393`:** every file in `src/onboarding/`, `src/guide/`, `src/property/`, `src/chat/` and `src/jobs/`; `src/lib/logger.ts`, `src/lib/errors.ts` and `src/lib/otel.ts`; `src/app.ts`, `src/config.ts` and `src/wiring.ts`; `prisma/schema.prisma` (the `Property`, `OnboardingProgress`, `GuideContent`, `GuideSection` and `Media` models, and the list of models and enums); `package.json`; `infra/lib/backend-api-stack.ts` (the only file in `infra/lib/`); and `.github/workflows/ci.yml`.
 
-**2. Architect spot-checks at `ce69629`,** made inside the analyzed paths to correct superseded preserved prose:
-- `src/guestaccess/routes.ts`, lines 1–300: the owner stay routes (`POST`, `GET`, `PATCH` and `DELETE /v1/stays`) and the full `GET /v1/stays/:token` response.
-- The `GuestPOIView` type (`src/guide/service.ts`).
-- The `GuestPlace`, `GuestHours`, `EnrichedGuestGuide`, `OwnerListing` and `OwnerAreaView` types (`src/guestcontext/service.ts`).
+**2. Architect spot-checks at `80ca393`,** inside the analyzed paths: `src/app.ts:122, 138, 280, 293`; `src/onboarding/routes.ts:61-70`; `src/onboarding/service.ts:76-215`; `src/onboarding/propertyRoutes.ts`; `src/onboarding/propertyDetails.ts:56-62, 83, 181`; `src/guide/routes.ts:20-96`; `src/guide/service.ts:405-430`; `src/guide/repository.ts:45-70`; `src/property/routes.ts:30-80`; `src/chat/provider.ts:40-67`; `src/wiring.ts:55-72`; `src/config.ts:122-133`; `src/lib/logger.ts`; `src/jobs/expireEvents.ts` header; `prisma/schema.prisma:146-200, 287-342, 1250-1268`; `package.json`; `infra/lib/backend-api-stack.ts:183-195, 287, 300, 392-411, 425-576, 640-668`; `.github/workflows/ci.yml:28-50, 297-400`.
 
-The architect also made three observations **outside** the analyzed paths. These are directory listings or counts only, not analysis:
-- the `src/` directory listing (new modules `destination`, `guestcontext`, `hostnote`, `property` and `jobs`);
-- the `prisma/migrations/` directory count (16);
-- the `model` count in the schema (32).
+The architect also made observations **outside** the analyzed paths. These are greps or listings, not analysis: `src/auth/middleware.ts:48` (where `requireOwnership` is defined); `src/chatmodule/service.ts:169-189` (the `lastError` echo); `vitest.config.ts:14-18`; and the `src/`, `src/lib/`, `src/ratelimit/`, `infra/bin/` and `prisma/migrations/` listings.
 
-**3. Skimmed by the developer,** as integration points only: `src/app.ts`, `src/config.ts`, `src/wiring.ts`, `src/internal/routes.ts`, `src/onboarding/propertyDetails.ts`, `src/onboarding/service.ts`, `src/lib/dayBoundary.ts`, `admin-api/src/` (at directory level), `prisma/migrations/`, the `prisma/seed*.ts` files, `prisma/localityContent/sedona.ts`, `docs/frontend-contract-delta.md`, `docs/csv-ingest-format.md`, `tests/` (file names and test titles only), `vitest.config.ts` and `.github/workflows/` (names only).
+**3. Skimmed by the developer,** as integration points only: `src/ratelimit/` (`memoryStore.ts`, `plugin.ts`), `src/chatmodule/service.ts` (the retry loop and error-detail shape), `src/server.ts`, the other `src/lib/` files (by size), the `20260921000000_schema_v2_amended` migration, `prisma/seed.ts` and `prisma/seedData.ts` (grep), `tests/` (listing and `onboarding.test.ts` scenario names), `vitest.config.ts` (grep) and `infra/bin/backend-api.ts` (region default). `admin-api/` was not read. `.claude/worktrees/` was ignored.
 
-**4. Not executed in this run:** the test suites and coverage. The numbers in `code-quality-assessment.md` were measured at `40c8aed` and **no longer describe the current source**. The source has changed substantially since then, so treat them as historical.
+**4. Not executed in this run:** the test suites and coverage. The numbers in `code-quality-assessment.md` measured at `40c8aed` remain historical.
 
-**5. Carried forward from `76d190d` and not re-verified:** everything else. That covers authentication and tokens, CORS, onboarding, subscription, lead capture, chat, rate limiting, the internal API, `admin-api`, both CDK apps, CI/CD, Dockerfile and the dependency inventory.
+**5. Preserved without re-verification:** the places material verified at `ce69629`, and everything carried forward from `76d190d` (authentication and tokens, CORS beyond the config keys, subscription, lead capture, the internal API, `admin-api`, the u2 CDK app, the Dockerfile beyond its targets).
 
 ## Freshness Caveat
 
-- The backend is under active development. A merge that touches the seven analyzed paths invalidates this store's deep coverage; the rerun guard will then report STALE.
-- **Production data was not queried.** Place coordinate coverage, `PlaceHours` row counts and `PlaceProfile.priceLevel` values in the live database are **unknown**. The claim "0 of 24 places have coordinates" covers the **repository-defined** Sedona catalogue only. Rows ingested by CSV or by hand may differ.
+- The backend is under active development. A merge that touches the fifteen analyzed paths invalidates this store's deep coverage; the rerun guard will then report STALE.
+- **No AWS account state was queried.** Statements about IAM, endpoints, WAF and the ALB come from the CDK source, not from the deployed stack.
+- **Production data was not queried.** Whether any production guide has content in `guide_sections` is inferred from the absence of any writer in `src/` and the seeds; rows added by hand or by `admin-api` (not read) would not show here.
 
 ## Scope of Analysis
 
 ```yaml
 scope_version: 1
 kind: partial
-intent: 260927-places-filters
-fingerprint: 49135e73b66e6e3474163f359e2e5db57cb52dd5
+intent: 261014-guide-import-wizard
+fingerprint: 5551065db5e215a011ad75a025c416b451cf42cd
 analyzed:
   paths:
-    - prisma/schema.prisma
-    - src/poi/
+    - src/onboarding/
     - src/guide/
+    - src/property/
+    - src/chat/
+    - src/jobs/
+    - src/lib/logger.ts
+    - src/lib/errors.ts
+    - src/lib/otel.ts
+    - src/app.ts
+    - src/config.ts
+    - src/wiring.ts
+    - prisma/schema.prisma
+    - package.json
+    - infra/lib/
+    - .github/workflows/ci.yml
+  components:
+    - onboarding
+    - guide
+    - property
+    - chat
+    - jobs
+    - app-runtime
+    - persistence
+    - infra-u1
+    - ci-pipeline
+shallow:
+  paths:
+    - src/poi/
     - src/guestcontext/
     - src/destination/
     - src/locality/
     - src/guestaccess/
-  components:
-    - persistence
-    - poi
-    - guide
-    - guestcontext
-    - destination
-    - locality
-    - guestaccess
-shallow:
-  paths:
     - ./
     - README.md
-    - package.json
     - tsconfig.json
     - tsconfig.build.json
     - vitest.config.ts
@@ -87,38 +98,42 @@ shallow:
     - .env.example
     - Dockerfile
     - docker-entrypoint.sh
-    - .github/workflows/ci.yml
     - .github/workflows/
+    - .github/workflows/load-locality-content.yml
     - src/
-    - src/app.ts
-    - src/config.ts
-    - src/wiring.ts
+    - src/server.ts
     - src/auth/
+    - src/auth/middleware.ts
     - src/ratelimit/
+    - src/ratelimit/memoryStore.ts
+    - src/ratelimit/plugin.ts
     - src/lib/
     - src/lib/dayBoundary.ts
-    - src/chat/
+    - src/lib/corsOrigin.ts
+    - src/lib/propertyZone.ts
+    - src/lib/publicMediaUrl.ts
     - src/internal/
     - src/internal/routes.ts
     - src/identity/
-    - src/onboarding/
-    - src/onboarding/propertyDetails.ts
-    - src/onboarding/service.ts
     - src/event/
     - src/subscription/
     - src/chatmodule/
+    - src/chatmodule/service.ts
     - src/leadcapture/
     - tests/
     - tests/integration/
     - tests/bdd/
+    - tests/bdd/onboarding.test.ts
     - tests/unit/
     - tests/doubles/
     - tests/factories/
     - tests/helpers/
     - infra/
+    - infra/bin/backend-api.ts
     - docs/frontend-contract-delta.md
     - docs/csv-ingest-format.md
     - prisma/migrations/
+    - prisma/migrations/20260921000000_schema_v2_amended/migration.sql
     - prisma/seed.ts
     - prisma/seedData.ts
     - prisma/seedBlueRidge.ts
@@ -150,4 +165,4 @@ shallow:
     - src/lib/ids.ts
 ```
 
-`./` appears under `shallow.paths` only as the literal demotion of the prior store's full-repo deep coverage. That coverage can no longer be re-verified, so it is recorded here and not dropped. It does **not** claim that the whole repository was skimmed in this run.
+The first five `shallow.paths` entries are the prior store's deep coverage from `ce69629`, demoted because it could not be re-verified at `80ca393`. The prior store's other two analyzed paths, `prisma/schema.prisma` and `src/guide/`, were re-analyzed in this run and appear under `analyzed.paths` instead. Prior shallow entries that this run analyzed deeply (`package.json`, `.github/workflows/ci.yml`, `src/app.ts`, `src/config.ts`, `src/wiring.ts`, `src/chat/`, `src/onboarding/` and two files in it) moved to `analyzed.paths`. `./` appears under `shallow.paths` only as the carried demotion of the original full-repo scan at `76d190d`; it does **not** claim that the whole repository was skimmed in this run.
