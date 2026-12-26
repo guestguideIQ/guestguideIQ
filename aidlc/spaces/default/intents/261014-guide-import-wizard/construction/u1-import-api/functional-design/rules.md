@@ -1,6 +1,6 @@
 # Business Rules: u1-import-api
 
-Sources: `functional-design-questions.md` Q1–Q6 (orchestrator-selected, confirmed in the consolidated summary); `../../../inception/user-stories/stories.md` (U1's 16 stories, SR1–SR7, the AC8.1.2 table); `../../../inception/requirements-analysis/requirements.md` (FR, NFR); `../../../inception/domain-design/components.md` and `decisions.md` (review R-01 to R-06); `../../../inception/contract-design/contract-summary.md` (C1, C3; review R-01 to R-06); `../../../inception/refined-mockups/memory.md` (R-01 to R-03); team practices.
+Sources: `functional-design-questions.md` Q1–Q10 (orchestrator-selected, confirmed in the consolidated summary of 2026-12-26; Q7–Q10 bring in what the code reviews and the reading trial changed); `../code-generation/code-summary.md` (the repairs and the reading trial results); `../../../inception/user-stories/stories.md` (U1's 16 stories, SR1–SR7, the AC8.1.2 table); `../../../inception/requirements-analysis/requirements.md` (FR, NFR); `../../../inception/domain-design/components.md` and `decisions.md` (review R-01 to R-06); `../../../inception/contract-design/contract-summary.md` (C1, C3; review R-01 to R-06); `../../../inception/refined-mockups/memory.md` (R-01 to R-03); team practices.
 
 The YAML block is the source of truth. Groups: BR1 intake, BR2 codes, BR3 reading, BR4 background reading and attempts, BR5 stop, delete and retry, BR6 the import record and edits, BR7 Save, BR8 counting and spend, BR9 logs, errors and release checks, BR10 measurement, BR11 reading trial.
 
@@ -59,10 +59,14 @@ rules:
     category: validation
     applies_to: [ImportIntake]
     trigger: extraction reads the page count
-    statement: A PDF of at most 25 pages is accepted; 26 or more is refused before any page's text is read.
+    statement: >-
+      A PDF of at most 25 pages is accepted; 26 or more is refused before any page's text is read. The trial
+      found that a guide printed from a web page is often longer. Whether to raise this limit and the 10 MB
+      limit (BR1.1), or to ask hosts for only the house pages, is open and is the product owner's decision
+      before release (Q10).
     logic: IF the page count is greater than 25 THEN refuse with IMPORT_FILE_TOO_MANY_PAGES. IF exactly 25 THEN accept.
     violation: 422 IMPORT_FILE_TOO_MANY_PAGES.
-    source: [FR2.2, AC4.1.1, AC2.1.3]
+    source: [FR2.2, AC4.1.1, AC2.1.3, Q10]
 
   - id: BR1.6
     title: Hostile or broken PDF
@@ -70,15 +74,21 @@ rules:
     applies_to: [ImportIntake]
     trigger: extraction
     statement: >-
-      Scripts in a PDF are never run and embedded files are never opened. A corrupt PDF, a PDF with
-      scripts or embedded files, or one whose extraction passes the expanded-size, extracted-text-length
-      or time limit is refused, and the server keeps serving other requests.
+      Scripts in a PDF are never run and embedded files are never opened. A corrupt PDF, a PDF with scripts
+      or embedded files, or one whose extraction passes the expanded-size, extracted-text-length, memory or
+      time limit is refused, and the server keeps serving other requests. Extraction runs in a process of
+      its own with its own memory limit, so a file that expands past every limit ends that process and not
+      the server.
     logic: >-
       IF the PDF cannot be parsed, OR it carries scripts or embedded files, OR extraction exceeds any
-      extraction limit (expanded size, extracted text length, wall-clock time) THEN stop extraction,
-      release its memory and refuse with IMPORT_FILE_UNREADABLE.
+      extraction limit (expanded size, extracted text length, memory, wall-clock time), OR its process ends
+      without an answer THEN end that process, which releases its memory, and refuse with
+      IMPORT_FILE_UNREADABLE. Each server extracts at most 2 files at a time. IF no place comes free while
+      at least 2 seconds of the intake time (BR1.8) are left THEN refuse with IMPORT_FILE_UNREADABLE,
+      although the file may be good; the reservation is released and the host can upload again. The internal
+      reason (busy) is counted in a metric and never sent to the host.
     violation: 422 IMPORT_FILE_UNREADABLE; the parser's own message is never logged or returned (BR9.2).
-    source: [AC4.1.2, NFR10, FR2.2]
+    source: [AC4.1.2, NFR10, FR2.2, Q9, code review R-01]
 
   - id: BR1.7
     title: In-memory extraction off the request loop
@@ -86,15 +96,16 @@ rules:
     applies_to: [ImportIntake]
     trigger: an accepted PDF is extracted
     statement: >-
-      Text is extracted in memory on a separate worker, not on the server's main request loop. The file's
-      bytes are never written to disk, the database, object storage or a log, and are released as soon as
-      extraction ends, whatever the outcome.
+      Text is extracted in memory in a separate short-lived process, not on the server's main request loop
+      and not in the server's own memory. That process is given none of the server's settings or secrets.
+      The file's bytes are never written to disk, the database, object storage or a log, and are released as
+      soon as extraction ends, whatever the outcome.
     logic: >-
       IF any component other than ImportIntake would receive the file's bytes, or any store or log would
       receive them THEN that is a defect. An automated scenario asserts that no repository double ever
       receives file bytes.
     violation: Defect; caught by the "file never stored" scenario test.
-    source: [FR4.1, AC4.1.1, AC3.1.2, NFR10]
+    source: [FR4.1, AC4.1.1, AC3.1.2, NFR10, Q9]
 
   - id: BR1.8
     title: Intake deadline
@@ -103,17 +114,21 @@ rules:
     trigger: POST /import
     statement: >-
       Upload, extraction and code detection finish within 30 seconds on the server. The clock starts when
-      the server begins to receive the request body, that is when the upload route first reads the body
-      (after the reserve, BR1.12 step 4), and stops when the import and its usage record are committed
-      (BR1.12 step 6). The checks before the body is read (authentication, onboarding step, existing import,
-      pause, reserve) read no body and are not counted. This sits under the load balancer's 60-second idle limit.
+      the server begins to receive the uploaded file, that is when the upload route first reads the body
+      (after the reserve, BR1.12 step 4). It is checked for the last time just before the transaction that
+      creates the import and its usage link (BR1.12 step 6) is opened; that transaction has its own time
+      limit, and the 2-minute abandonment (BR8.3) is the backstop behind both. The checks before the body is
+      read (authentication, onboarding step, existing import, pause, reserve) read no body and are not
+      counted. Pasted text arrives in a small body that is read and parsed before those checks, so its clock
+      starts after the reserve and covers its checks and detection. This sits under the load balancer's
+      60-second idle limit.
     logic: >-
-      IF 30 seconds pass after the first body read before extraction and detection have finished THEN abort
+      IF 30 seconds pass after the clock starts and before the creating transaction is opened THEN abort
       extraction, release the reservation (BR8.3, conditional on it still being intake) and refuse with
       IMPORT_FILE_UNREADABLE. A request that stalls long enough for its reservation to be released as
       abandoned (BR8.3, 2 minutes) also ends with IMPORT_FILE_UNREADABLE at its link step (BR8.3).
     violation: 422 IMPORT_FILE_UNREADABLE; nothing created or counted.
-    source: [Q4, AC3.1.2, contract R-04, functional-design review R-04]
+    source: [Q4, AC3.1.2, contract R-04, functional-design review R-04, functional-design review R-09]
 
   - id: BR1.9
     title: Scan detection
@@ -165,9 +180,9 @@ rules:
       3 an import exists for the property (after the lazy timeout, BR4.7), else continue — if one exists
       answer 200 with created false and codesFound empty, discard the body unread and count nothing;
       4 product pause (BR8.9), then the atomic check-and-reserve (BR8.3); 5 intake checks BR1.11, then
-      BR1.1–BR1.6 or BR1.10, then extraction, detection (BR2.1) and scan detection (BR1.9), all within
-      BR1.8 — any refusal releases the reservation; 6 create the import and link its usage record in one
-      transaction, the link conditional on the usage record still being intake and counted (BR8.3), else
+      BR1.1–BR1.6 or BR1.10, then extraction, scan detection (BR1.9), detection (BR2.1) and the
+      accepted-text limit (BR1.15), all within BR1.8 — any refusal releases the reservation; 6 create
+      the import and link its usage record in one transaction, the link conditional on the usage record still being intake and counted (BR8.3), else
       IMPORT_FILE_UNREADABLE; 7 send 201 with codesFound; 8 start the reading only after the response is
       committed (BR4.2).
     violation: The first failing check's error; no later step runs.
@@ -198,6 +213,22 @@ rules:
     violation: Defect.
     source: [FR2.4, AC2.1.3, AC8.1.2]
 
+  - id: BR1.15
+    title: Accepted text limit
+    category: validation
+    applies_to: [ImportIntake]
+    trigger: code removal has finished
+    statement: >-
+      The text kept for reading, after codes are removed, is at most 45,000 characters. The limit is tied to
+      the output token ceiling: the reply repeats the guide's own words, so a longer guide would be cut off
+      and lost as TRUNCATED after it had been paid for. The two limits are changed together.
+    logic: >-
+      IF the redacted text is longer than 45,000 characters (UTF-16 code units) THEN refuse with
+      IMPORT_FILE_UNREADABLE and the reason TEXT_TOO_LONG in details; the reservation is released (BR1.14),
+      so nothing is counted or charged. IF exactly 45,000 THEN accept. Pasted text cannot reach it (BR1.10).
+    violation: 422 IMPORT_FILE_UNREADABLE with reason TEXT_TOO_LONG; no import is created.
+    source: [FR2.2, FR2.4, Q9, code review R-05]
+
   # =================================================================== BR2 — Codes and tokens
   - id: BR2.1
     title: Redact before anything else
@@ -221,16 +252,20 @@ rules:
     applies_to: [CodeRedaction]
     trigger: detection
     statement: >-
-      A door code is a run of 3 to 10 digits, optionally ending in "#" or "*", that follows, within three
-      words and with optional ":", "-", "=" or "is", one of these keywords (any case): door code, door,
-      entry code, entrance code, front door, back door, gate code, gate, building code, access code,
-      keypad, key pad, keypad code, lockbox, lock box, key box, key safe, keysafe, smart lock, lock code,
-      code (when "door", "lock", "gate", "keypad" or "entry" appears within the five words before it).
-      Made-up examples, all detected as door_code: "door code 4821", "keypad: 4821#", "lockbox 0912",
-      "Entry code is 7305", "gate code - 1597*", "key safe: 2468", "Front door 13579#", "smart lock code 8642".
+      A door code is a run of 3 to 10 digits, optionally with "#" or "*" at either end, that one of these
+      keywords gives in one of the ways BR2.16 lists: door, front door, back door, gate, garage, entry,
+      entrance, lock, smart lock, padlock, deadbolt, lockbox, key box, key safe, keypad, pin, pin number,
+      combination, combo; and "code" after door, entry, entrance, gate, building, access, keypad, key, lock,
+      padlock, deadbolt, garage, safe, unlock, buzzer, intercom, lobby, elevator, lift, pool, shed, house,
+      cabin, cottage, apartment, unit, room, check-in, guest or pin. "Code" alone counts when a door or
+      alarm word is near it (BR2.16 case 7). Keywords match in any case, singular or plural, with or without
+      a hyphen or space ("lock-box", "Doorcode"), as either half of "door/gate code", and joined to their
+      value ("door code-4821").
+      Made-up examples, all detected as door_code: "door code 4821", "keypad: 4821#", "lockbox 0912", "Entry
+      code is 7305", "gate code - 1597*", "key safe: 2468", "Front door 13579#", "smart lock code 8642".
     logic: IF the text matches a door-code pattern THEN replace the value with a new token of type door_code.
     violation: A missed format is a detection gap; it is added to the catalogue with a made-up example (BR11.5).
-    source: [Q5, FR3.1, AC3.1.1]
+    source: [Q5, FR3.1, AC3.1.1, Q7, code reviews 1 to 4]
 
   - id: BR2.3
     title: Detection catalogue — alarm codes
@@ -238,13 +273,15 @@ rules:
     applies_to: [CodeRedaction]
     trigger: detection
     statement: >-
-      An alarm code is a run of 3 to 10 digits that follows, within three words and with optional ":", "-",
-      "=" or "is", one of: alarm, alarm code, alarm pin, security code, security system, disarm, disarm code,
-      arm with, disarm with. Made-up examples, all detected as alarm_code: "alarm 1234", "Alarm code: 98765",
-      "security code is 4321", "disarm with 2580", "alarm pin - 0007".
+      An alarm code is a run of 3 to 10 digits, optionally with "#" or "*" at either end, that one of these
+      keywords gives in one of the ways BR2.16 lists: alarm, alarm code, alarm pin, security code, security
+      system, disarm, disarm code, arm with, disarm with. When a sentence says that the number switches the
+      alarm off, the code is an alarm code even if a door is named nearer to it. Made-up examples, all
+      detected as alarm_code: "alarm 1234", "Alarm code: 98765", "security code is 4321", "disarm with
+      2580", "alarm pin - 0007", "Key in 4821 on the panel behind the door to disarm it".
     logic: IF the text matches an alarm-code pattern THEN replace the value with a new token of type alarm_code.
     violation: As BR2.2.
-    source: [Q5, FR3.1, AC3.1.1]
+    source: [Q5, FR3.1, AC3.1.1, Q7, reading trial 2026-12-26]
 
   - id: BR2.4
     title: Detection catalogue — Wi-Fi passwords
@@ -252,17 +289,23 @@ rules:
     applies_to: [CodeRedaction]
     trigger: detection
     statement: >-
-      A Wi-Fi password is the next whitespace-free run of 4 to 63 characters (trailing ".", ",", ";", ")"
-      removed) after one of: Wi-Fi password, wifi password, WiFi password, wi-fi pw, wifi pw, wifi key,
-      network key, WPA key, internet password, passcode, password, pw, pwd — where the generic words
-      "password", "passcode", "pw" and "pwd" count only when "wifi", "wi-fi", "internet", "network" or
-      "WLAN" appears earlier on the same line or on the line before. Separators ":", "-", "=", "is" are optional.
-      Made-up examples, all detected as wifi_password: "Wi-Fi password: SunnyDays2024", "wifi pw: blueheron77",
-      "WiFi key - Palm!Tree9", "Network: SeaBreeze_Guest / Password: tide-pool-42",
-      and on two lines "Wi-Fi: SeaBreeze_Guest" then "pw: Seashell#88".
+      A Wi-Fi password is the value given after a keyword that names one: "password", "pass", "passcode",
+      "passphrase", "pw", "key" or "code" with Wi-Fi, wireless, internet, network, WLAN or WPA before it
+      ("Wi-Fi password", "network security key", "WPA2 key"). The words password, passcode, passphrase,
+      pass, pw and pwd alone count when a Wi-Fi word (wifi, wi-fi, internet, network, wlan, ssid, wireless)
+      is on the same line or on the nearest line of words before or after it, or two such lines before it
+      when that line is a heading (at most two words, or itself naming a password).
+      The value is the next run without spaces of at least 4 characters (trailing ".", ",", ";", ")"
+      removed). It may be two to five plain words, or stand in brackets or quotes, and it may follow a
+      remark ("for guests", "(all lowercase)"). ":", "-", "=", "is", an arrow or a bullet may stand before
+      it. A value that itself spells a label ("Wifi password: wifipassword") is removed. The network's own
+      label and name are never taken for the password (BR2.5).
+      Made-up examples, all detected as wifi_password: "Wi-Fi password: SunnyDays2024", "wifi pw:
+      blueheron77", "WiFi key - Palm!Tree9", "Network: SeaBreeze_Guest / Password: tide-pool-42", "Wi-Fi
+      password: blue heron 77", and on two lines "Wi-Fi: SeaBreeze_Guest" then "pw: Seashell#88".
     logic: IF the text matches a Wi-Fi password pattern THEN replace the value with a new token of type wifi_password.
     violation: As BR2.2.
-    source: [Q5, FR3.1, AC3.1.1]
+    source: [Q5, FR3.1, AC3.1.1, Q7, code reviews 1 to 4]
 
   - id: BR2.5
     title: What is not a code
@@ -270,14 +313,26 @@ rules:
     applies_to: [CodeRedaction]
     trigger: detection
     statement: >-
-      A Wi-Fi network name is never a code. Without one of the BR2.2–BR2.4 keywords, the following are not
-      codes: phone numbers ("call 555-0142"), times ("check-in 15:00"), street numbers ("1234 Ocean Ave"),
-      postal codes ("90210"), years ("built 1998"), prices ("$120"), counts ("sleeps 6").
-      Made-up negative examples that must stay as text: "Network: SeaBreeze_Guest", "Wi-Fi name: Harbor House 5G",
-      "Call Dana on 555-0142", "Check-in from 15:00", "1234 Ocean Ave".
-    logic: IF a value is the network name in a Wi-Fi line, or a number with none of the keywords nearby THEN it stays as text.
+      A Wi-Fi network name is never a code. Without one of the BR2.2–BR2.4 keywords giving it, a number is
+      not a code: phone numbers ("call 555-0142"), street numbers ("1234 Ocean Ave"), postal codes
+      ("90210"), years ("built 1998"), counts ("sleeps 6"). Near a keyword, two groups are told apart. Never
+      a code: clock times and "3pm", ordinals, durations written as one word ("30min"), prices ("$120"),
+      approximate counts of up to three digits ("~35") and dates ("12/26/26"). Not a code unless straight
+      after the keyword or after an instruction to enter it: a street address, a range ("2-4 people"), a
+      size ("423-acre") and a page number alone on its line ("22/54"). A measure ("300 metres") is not a
+      code after a word that only names a place ("the gate is 300 metres away"), but after a word that names
+      a code or what it goes into (BR2.16 case 2) it is removed, because the cost is one Keep ("the keypad
+      stands about 300 metres up the road"). Also not codes: the number after zip, promo, booking, voucher,
+      flight and similar "codes" (BR2.16 case 7), "code of conduct", and "101 different combinations" with
+      no door or lock near. Made-up negative examples that must stay as text: "Network: SeaBreeze_Guest",
+      "Wi-Fi name: Harbor House 5G", "Call Dana on 555-0142", "Check-in from 15:00", "1234 Ocean Ave",
+      "Entry: $20 (2-4 people)", "Tickets at the gate or online" with "22/54" alone on the next line.
+    logic: >-
+      IF a value is the network name in a Wi-Fi line, a number no keyword gives, or in the first group above
+      THEN it stays as text. IF it is in the second group THEN it stays as text only when it is neither
+      straight after the keyword nor after an instruction to enter it.
     violation: A false positive is accepted (BR2.6); the negative catalogue is a test oracle against obvious over-reach.
-    source: [Q5, AC4.2.1]
+    source: [Q5, AC4.2.1, Q7, reading trial 2026-12-26]
 
   - id: BR2.6
     title: When in doubt, remove
@@ -285,11 +340,19 @@ rules:
     applies_to: [CodeRedaction]
     trigger: detection meets an ambiguous match
     statement: >-
-      A false positive costs the host one Keep; a miss sends a code to the AI service. Where a pattern
-      matches but the run is unusual (for example letters in a door code), the run is treated as a code.
-    logic: IF a keyword of BR2.2–BR2.4 is present and a value run follows within the window THEN treat it as a code, even if its shape is unusual.
+      A false positive costs the host one Keep; a miss sends a code to the AI service. Where a keyword gives
+      a value within three words that holds a digit but has an unusual shape (made-up example: "door code
+      B4821"), the run is treated as a code. A door or alarm value with no digit at all (made-up example:
+      "door code BLUE") is not found: after "door code" plain words are far more often ordinary text ("door
+      code is on the fridge"), and taking them would remove guide text. This is a named limit of detection,
+      not a protection.
+    logic: >-
+      IF a keyword of BR2.2 or BR2.3 is present, a run holding at least one digit follows within its first
+      three words, the run is at least 3 characters long and BR2.5 does not exclude it THEN treat it as a
+      code, even if its shape is unusual. Further away only a plain keypad run (digits with an optional "#"
+      or "*") counts. Wi-Fi passwords need no digit (BR2.4).
     violation: None; this is the tie-break.
-    source: [Q5, FR3.1]
+    source: [Q5, FR3.1, Q7]
 
   - id: BR2.7
     title: Detection is best effort and never claims completeness
@@ -313,6 +376,8 @@ rules:
     logic: >-
       FOR each detected value V, WHILE V occurs in the redacted text THEN replace that occurrence with a new
       token of V's type and add a DetectedCode for it with the same value and its own context.
+      The other spellings of V are searched for in the same way: without its "#", "*", quotes or gaps, so
+      "Lockbox: #7391" also removes a later "enter 7391".
     violation: Defect; the AC7.1.3 scenario searches every stored record for every code value.
     source: [FR3.2, AC3.1.3, AC7.1.3]
 
@@ -377,8 +442,14 @@ rules:
     category: validation
     applies_to: [CodeRedaction]
     trigger: a code is detected
-    statement: A detected value is 1 to 120 characters; digit codes are 3 to 10 digits; Wi-Fi passwords 4 to 63 characters.
-    logic: IF a run outside these lengths follows a keyword THEN the run is still replaced by a token (BR2.6) and its value is cut to its first 120 characters in codesFound.
+    statement: >-
+      A digit code is 3 to 10 digits; a value of unusual shape (BR2.6) and a Wi-Fi password have no upper
+      length for removal. The value carried in codesFound is 1 to 120 characters.
+    logic: >-
+      IF a run after a door or alarm keyword is shorter than 3 characters, or a value after a Wi-Fi keyword
+      is shorter than 4, THEN it is not a code and stays as text (made-up examples: "door code 12", "Wi-Fi
+      password: abc"). IF a removed value is longer than 120 characters THEN all of it is replaced by the
+      token and codesFound carries its first 120.
     violation: None; bounds keep codesFound within its contract.
     source: [Q5, contract CodeFound]
 
@@ -388,14 +459,30 @@ rules:
     applies_to: [GuideReader parser, CodeTokenMetadata]
     trigger: a reply has passed the shape check
     statement: >-
-      Every token sent must come back exactly once, in a section body, an unplaced item or wifiPasswordToken.
+      Every token sent must come back exactly once, in a section body, an unplaced item or
+      wifiPasswordToken. A token that the guide itself labels as a Wi-Fi password is never shown as the code
+      of a door, lock, gate, keypad or alarm.
     logic: >-
-      IF a token sent does not come back THEN its readingPlacement is lost (the reading does not fail).
-      IF a token comes back more than once THEN keep the first occurrence in reading order (details, then
+      IF a token sent does not come back THEN its readingPlacement is lost (the reading does not fail). IF a
+      token comes back more than once THEN keep the first occurrence in reading order (details, then
       sections in order, then unplaced) and remove the rest. IF a token-like string comes back that was not
-      sent THEN remove it. OTHERWISE readingPlacement is section, unplaced or wifi_password.
+      sent THEN remove it. IF a token that the guide labels as a Wi-Fi password stands, in the reply, after
+      a nearer door, lock, gate, keypad or alarm word than Wi-Fi word (the section title counts) THEN remove
+      it there; unless it also has a place of its own elsewhere in the reply, its readingPlacement is lost.
+      OTHERWISE readingPlacement is section, unplaced or wifi_password. How the label is read as built: from
+      the 80 characters before the token on its own line, or from the line above when the token stands alone
+      on its line; the label is Wi-Fi when the last Wi-Fi word there (wifi, wi-fi, network, ssid) comes
+      after the last entry word (door, gate, lock, smart lock, key box, lock box, keypad, alarm, entry).
+      Made-up example: a guide prints "Wi-Fi password: ⟦code:1⟧" on one page and "Wi-Fi: ⟦code:2⟧" on
+      another; a reply section "Smart lock" with the body "Code: ⟦code:2⟧" keeps the word "Code:" and loses
+      the token.
+      NOT YET MET, a code change still to be made at this unit's code step: a line that says only "Password:
+      ⟦code:2⟧" under a separate network line has no Wi-Fi word of its own, so today that token can still be
+      shown as a lock code. Detection already gives such a token the type wifi_password (BR2.4), so the
+      change is to treat every token of that type as labelled Wi-Fi, with this example as its regression
+      test.
     violation: Never fails the reading; lost tokens are shown to the host as "We couldn't tell where this went".
-    source: [SR2, AC4.2.8]
+    source: [SR2, AC4.2.8, Q8, reading trial 2026-12-26]
 
   - id: BR2.15
     title: What is kept about a code
@@ -409,6 +496,41 @@ rules:
     violation: Defect.
     source: [AC7.1.1, AC7.1.2, SR1]
 
+  - id: BR2.16
+    title: Where a door or alarm code may stand
+    category: validation
+    applies_to: [CodeRedaction]
+    trigger: a keyword of BR2.2 or BR2.3, or a digit run near one
+    statement: >-
+      The ways a keyword gives a value. Every search is bounded, so detection takes time in proportion to the
+      length of the text. All examples are made up.
+      Case 1, just after: within three words of the keyword, not counting ":", "-", "=", "is". A shorter
+      number ("Gate 1:") is passed over and the three words start again.
+      Case 2, later in the sentence: up to 12 words after a keyword that names a code or what it goes into
+      (code, pin, number, combination, keypad, lockbox, box, safe): "The door code for your stay with us is 4821".
+      Case 3, groups and lists: digit groups written apart on one line are one value up to 10 digits
+      ("73 91"); values joined by a comma, "/", "and", "or" or "then" are all taken, each with up to three
+      words about it ("4821 (day), 7391 (night)"); a second number that "is" or ":" gives on the same line is
+      taken too, and after a room word only that one ("The door code for room 204 is 4821").
+      Case 4, before the keyword: a number the sentence says to enter, or says opens or is for something, when
+      a door or alarm word is in the same sentence ("Use 4821 to open the front door", "4821 is the alarm code"),
+      or an instruction to enter a number "to open", "to unlock" or "to get in" with neither word named.
+      Case 5, in a later sentence: 4 to 8 digits that a sentence says to use, enter, type, press, punch or
+      input, within 20 words after a door or alarm word ("Door code is 4821. If it fails, use 7391").
+      Case 6, other wordings: 4 to 8 digits after "opens with" or "unlocked using", when a door or alarm word
+      is within the 20 words before or the number ends its phrase; and 4 to 6 digits given as "the number",
+      with a door or alarm word within the 20 words before, unless the sentence is about another kind of
+      number (phone, taxi, booking, house or room number).
+      Case 7, "code" alone: when a door or alarm word is within the 20 words before it (five after zip, promo,
+      booking and similar words), or, for 4 to 8 digits in its sentence, within the 10 words after the number
+      in that sentence or the next ("Code: 4821 (front door)"), or in "the code to get in".
+    logic: >-
+      IF a run fits any case AND BR2.5 does not exclude it THEN replace it with a new token of the type of the
+      keyword or context word that gave it, after BR2.3's alarm check. IF two cases find the same run THEN it
+      is one value.
+    violation: A missed wording is a detection gap; it is added here with a made-up example (BR11.5).
+    source: [Q7, code reviews 1 to 4, reading trial 2026-12-26]
+
   # =================================================================== BR3 — Reading (AI port and parser)
   - id: BR3.1
     title: Request shape
@@ -417,14 +539,22 @@ rules:
     trigger: a model call is made
     statement: >-
       Each call sends fixed instructions in the instructions position and only the redacted text in the
-      content position; guide text never appears in the instructions. No tools are offered. Temperature
-      is 0. The target is the AI service's US cross-region inference profile. The output is capped at the
+      content position; guide text never appears in the instructions. No tools are offered. Temperature is
+      0. The target is the AI service's US cross-region inference profile. The output is capped at the
       output token ceiling set in NFR design.
+      The instructions ask for: details only as stated, with null for the rest; a postal address and not a
+      town alone; smoking as allowed only when it is allowed indoors; the guide's full wording in a section
+      when a detail field cannot hold it; the guide's own headings as sections; the home's description and
+      amenities; entry codes in the section about getting in; every other sentence in a section or in
+      unplaced; and positions for details only. They ask to leave out what a printed web page adds around
+      the guide (menus, repeated page headers and numbers, photo captions, map pins). An instruction is a
+      request, not a safeguard: what must hold is checked by BR2.14 and BR3.3 to BR3.8. A change to the
+      instructions calls for the hand-run reading check before release (BR11.1).
     logic: >-
       IF a call would carry tools, put guide text in the instructions, or target anything other than the
       configured US inference profile THEN it is a defect. A request-shape test with a stubbed client asserts all four.
     violation: Defect; caught by the request-shape test.
-    source: [FR4.2, FR4.8, AC4.2.7]
+    source: [FR4.2, FR4.8, AC4.2.7, Q8]
 
   - id: BR3.2
     title: Guide text is data
@@ -446,13 +576,15 @@ rules:
     statement: >-
       Exactly one parser turns the reply into a ReadingResult. The adapter hands it over as untyped data.
     logic: >-
-      IF the reply has no content THEN EMPTY. IF it stopped at the output ceiling THEN TRUNCATED.
-      IF it was filtered or refused THEN REFUSED. IF it requests a tool THEN TOOL_CALL. IF it ended normally
-      THEN its single text block must parse as one data object matching the ReadingResult schema
-      (details, sections, unplaced, optional sources; unknown fields ignored), ELSE OFF_SCHEMA.
-      Any other stop reason is OFF_SCHEMA.
+      IF the reply has no content THEN EMPTY. IF it stopped at the output ceiling THEN TRUNCATED. IF it was
+      filtered or refused THEN REFUSED. IF it requests a tool THEN TOOL_CALL. IF it ended normally THEN its
+      single text block must parse as one data object matching the ReadingResult schema (details, sections,
+      unplaced, optional sources; unknown fields ignored), ELSE OFF_SCHEMA. The schema allows at most 200
+      sections, 500 unplaced items and 1,000 sources; more is OFF_SCHEMA. Any other stop reason is
+      OFF_SCHEMA. Two harmless differences are accepted: an unplaced item given as a plain string instead of
+      an object with its text, and one code fence around the whole object.
     violation: The attempt ends as failed with READING_FAILED (BR4.5); nothing from the reply is stored or shown.
-    source: [FR4.7, AC4.2.5]
+    source: [FR4.7, AC4.2.5, Q8, reading trial 2026-12-26]
 
   - id: BR3.4
     title: Details mapping
@@ -461,13 +593,20 @@ rules:
     trigger: a reply passed BR3.3
     statement: >-
       Address, check-in and check-out times (HH:MM, 24-hour), Wi-Fi network name (up to 120 characters),
-      pets, smoking and parties rules, contact name and email are taken into their fields. A field the reply
-      does not give is null; a house rule not mentioned stays null, shown as "Not stated". Nothing is guessed.
+      pets, smoking and parties rules, and contact name and email are taken into their fields. A field the
+      reply does not give is null; a house rule not mentioned stays null, shown as "Not stated". Nothing is
+      guessed. A town, area or region alone is not an address. Smoking allowed only outside is "not
+      allowed"; this one rests on the instructions (BR3.1), and the host sees and can correct it on the
+      review page.
     logic: >-
       IF a time is not a valid HH:MM THEN that field is null. IF a house rule is absent or not true/false
-      THEN it is null. IF a field is missing THEN it is null.
+      THEN it is null. IF a field is missing THEN it is null. IF an address holds no digit and no word for a
+      street or a building THEN the field is null and the text becomes an unplaced item, so the host still
+      sees it. IF the network name comes back all in capitals AND the text sent also writes the same name as
+      a whole word in mixed case THEN take that spelling, because network names are case-sensitive. Any
+      token or token bracket in a detail is removed.
     violation: The field is left empty; the reading does not fail for one bad field.
-    source: [FR4.3, FR4.5, AC4.2.1, AC4.2.3]
+    source: [FR4.3, FR4.5, AC4.2.1, AC4.2.3, Q8, reading trial 2026-12-26]
 
   - id: BR3.5
     title: Sections and "Didn't fit anywhere"
@@ -478,9 +617,12 @@ rules:
       Each reply section becomes a section (title 1 to 200 characters, body as given); a section about
       local tips is an ordinary section. Text marked as fitting nowhere becomes unplaced items. Each gets a
       new identifier unique within the import.
-    logic: IF a section has an empty title THEN its body becomes an unplaced item. IF a title is longer than 200 characters THEN it is cut at 200.
+    logic: >-
+      IF a section has an empty title THEN its body becomes an unplaced item. IF a title is longer than 200
+      characters THEN it is cut at 200. IF a section body or an unplaced item is a passage of at least 40
+      characters of our own instructions that the guide does not contain THEN drop it.
     violation: None beyond the stated mapping.
-    source: [FR4.3, AC4.2.2]
+    source: [FR4.3, AC4.2.2, Q8, reading trial 2026-12-26]
 
   - id: BR3.6
     title: Contact phone goes to "Didn't fit anywhere"
@@ -507,10 +649,20 @@ rules:
     category: validation
     applies_to: [GuideReader parser, PropertyImport.sources]
     trigger: the reply includes sources
-    statement: Source spans are kept only when they fall inside the text sent; an item without a span has none.
-    logic: IF a span's start is negative, start >= end, or end is beyond the text THEN drop that span.
+    statement: >-
+      The product finds where each section, unplaced item and text detail came from by looking for its words
+      in the text sent; the AI service is asked for positions of details only, because positions for every
+      section made replies overrun the output ceiling. An item is found whole, ignoring line breaks, or from
+      its first sentence to its last. A position the reply gives is used only for an item the product did
+      not find. Source spans are kept only when they fall inside the text sent; an item without a span has
+      none.
+    logic: >-
+      IF the item's words are found THEN its span is where they stand. ELSE IF its first and last sentences
+      are found in order AND the stretch between is at most twice the item's length THEN its span is that
+      stretch. ELSE IF the reply gives a span THEN use it, unless its start is negative, start >= end, or
+      end is beyond the text. ELSE the item has no span.
     violation: The item shows no highlight.
-    source: [FR4.4, AC6.2.4]
+    source: [FR4.4, AC6.2.4, Q8, reading trial 2026-12-26]
 
   - id: BR3.9
     title: Throttling retries
@@ -520,10 +672,11 @@ rules:
     statement: >-
       A throttled call is retried at most twice (three calls in all), only for throttling, with exponential
       back-off with full jitter from a 2-second base capped at 8 seconds. The AI client's own retries are off,
-      so these are the only retries. Every call actually sent is charged (BR8.6).
+      so these are the only retries. Every call is charged before it is sent; a throttled one, which the
+      service refused, is then settled at zero (BR8.6).
     logic: >-
-      IF a call is throttled AND fewer than three calls were made in this attempt AND the next call would
-      start before the 10-minute limit (BR4.8) THEN wait and retry. ELSE the attempt fails with THROTTLED.
+      IF a call is throttled AND fewer than three calls were made in this attempt AND the wait plus a full
+      next call would end within the 10-minute limit (BR4.8) THEN wait and retry. ELSE the attempt fails with THROTTLED.
       Each retry call, like the first, is charged and sent only after BR4.4's currency check passes in the
       same transaction as its provisional charge; if the attempt is no longer current, the retry is not sent.
     violation: The attempt ends as failed with READING_FAILED.
@@ -534,10 +687,10 @@ rules:
     category: constraint
     applies_to: [GuideReader]
     trigger: a call is in flight
-    statement: Each call is abandoned after 120 seconds.
-    logic: IF 120 seconds pass without a reply THEN abort the call; the outcome is TIMEOUT (not retried).
+    statement: Each call is abandoned after 240 seconds, long enough for a reply at the output ceiling.
+    logic: IF 240 seconds pass without a reply THEN abort the call; the outcome is TIMEOUT (not retried).
     violation: The attempt ends as failed with READING_FAILED.
-    source: [contract C3 timeouts]
+    source: [contract C3 timeouts, Q9]
 
   - id: BR3.11
     title: Read never throws for a model or network failure
@@ -684,10 +837,18 @@ rules:
     category: policy
     applies_to: [ImportReadingRunner, GuideReader]
     trigger: a retry wait or a new call
-    statement: The runner never starts a call or a retry wait that would end after 10 minutes from currentAttemptStartedAt.
-    logic: IF now + the next wait + 120 seconds would pass the 10-minute mark THEN fail the attempt with THROTTLED instead of waiting.
+    statement: >-
+      The runner never starts a call or a retry wait that could end after 10 minutes from
+      currentAttemptStartedAt. Each server runs at most 2 readings at a time and keeps the rest waiting in
+      its memory; waiting uses up the same 10 minutes. The first call needs 270 seconds left: one full call
+      and a 30-second margin.
+    logic: >-
+      IF the attempt reaches its first call with under 270 seconds left THEN send and charge nothing and end
+      it as BR4.7 does: failed with TIMED_OUT, usage outcome timed_out, count released, conditional on the
+      attempt still being current. IF, after a throttled call, now + the next wait + 240 seconds would pass
+      the 10-minute mark THEN fail the attempt with THROTTLED instead of waiting.
     violation: The attempt ends as failed.
-    source: [contract C3 retry]
+    source: [contract C3 retry, Q9]
 
   - id: BR4.9
     title: A lost server leaves no stuck reading
@@ -791,11 +952,12 @@ rules:
       IF (a) matches zero rows (a second tab retried or the import changed since the quick checks) THEN roll
       back, so no reservation is held, re-read the import and answer: gone IMPORT_NOT_FOUND; status not
       failed IMPORT_STATE_CONFLICT; otherwise IMPORT_VERSION_STALE.
-      IF (b) finds the limit reached THEN roll back, so (a) is undone too, and answer IMPORT_LIMIT_REACHED.
+      IF (b) finds the monthly limit or a cap on charged attempts (BR8.13) reached THEN roll back, so (a) is
+      undone too, and answer IMPORT_LIMIT_REACHED.
       Of two tabs retrying at version N, exactly one transaction matches; the other reserves nothing.
       After commit answer 202 and start the reading (BR4.2).
     violation: 409 or 429 as stated; nothing changes.
-    source: [AC4.4.3, AC8.1.2, FR5.5, Q1, functional-design review R-03]
+    source: [AC4.4.3, AC8.1.2, FR5.5, Q1, functional-design review R-03, Q9]
 
   - id: BR5.5
     title: When an import is deleted
@@ -951,15 +1113,18 @@ rules:
   - id: BR6.11
     title: Short-term rate limiting is told apart from the monthly limit
     category: policy
-    applies_to: [every import route]
-    trigger: the service-wide request limiter refuses a request
+    applies_to: [start route, retry route]
+    trigger: POST /import and POST /import/retry
     statement: >-
-      The existing short-term limiter answers 429 RATE_LIMITED on import routes too; the monthly limit is
-      429 IMPORT_LIMIT_REACHED. Both are documented on the import routes, and the owner app keys every 429
-      on the error code.
-    logic: IF the short-term limiter refuses THEN RATE_LIMITED, never IMPORT_LIMIT_REACHED.
+      Starting and retrying have a short-term limit of their own, per account: 10 at once, then one a
+      minute, together. It runs after sign-in and ownership and before the body is read, so a refused upload
+      is never received. It is kept by each server on its own, which makes it a brake and not an exact
+      limit; the exact limits are BR8.2 and BR8.13. A short-term refusal answers 429 RATE_LIMITED; the
+      monthly limit and the caps answer 429 IMPORT_LIMIT_REACHED. Both are documented on the import routes,
+      and the owner app keys every 429 on the error code.
+    logic: IF the short-term limiter refuses THEN RATE_LIMITED, never IMPORT_LIMIT_REACHED; nothing is reserved.
     violation: 429 RATE_LIMITED.
-    source: [Q4, contract R-05]
+    source: [Q4, contract R-05, Q9]
 
   # =================================================================== BR7 — Save to my guide
   - id: BR7.1
@@ -989,15 +1154,14 @@ rules:
       Save writes the property details, appends the sections, advances onboarding, marks the usage record
       saved and deletes the import in one database transaction. Every store the save touches is used through
       that one transaction. Either all of it happens or none of it.
-      Mechanism, stated because the repository does not have it today: every existing repository in
-      guestguideiq-app is built over the one global database client, and the only transactions in src/ are
-      the fixed-list form (identity/repository.ts, property/service.ts), which cannot read, lock and decide
-      inside the transaction. Save therefore runs in one interactive transaction: a transaction opened with a
-      callback that receives a transaction handle, in which reads, a row lock and writes all run on that
-      handle and commit or roll back together. Every store Save touches (import store, usage store, guide,
-      onboarding and property details) gains a transaction-bound variant built from that handle by the same
-      factory that builds it from the global client today. Building a store from the global client is
-      unchanged, so every existing caller keeps its behaviour, and no store opens its own transaction or
+      Mechanism: the fixed-list transactions used elsewhere in the repository (identity/repository.ts,
+      property/service.ts) cannot read, lock and decide inside the transaction, so the import module has a unit
+      of work of its own (importUnitOfWork.ts). Save therefore runs in one interactive transaction: a
+      transaction opened with a callback that receives a transaction handle, in which reads, a row lock and
+      writes all run on that handle and commit or roll back together. Every store Save touches (import store,
+      usage store, guide, onboarding and property details) has a transaction-bound variant built from that
+      handle by the same factory that builds it from the global client. Building a store from the global
+      client is unchanged, so every existing caller keeps its behaviour, and no store opens its own transaction or
       falls back to the global client inside Save. The same interactive-transaction form is used by every
       other multi-write step in this unit (BR4.4, BR5.1, BR5.4, BR8.3, BR8.6).
       The onboarding stub importFromPdf and its route POST /v1/properties/{propertyId}/onboarding/content-source/pdf
@@ -1030,6 +1194,8 @@ rules:
       1 IF the property has no GuideContent row THEN create it (sections empty, publish state draft), as the
       existing ensureExists does; IF that create fails because a parallel request created it THEN continue.
       2 Lock the property's GuideContent row with a locking read (a row lock held until commit or rollback).
+      The repository's data client has no lock call of its own, so this is a raw "select for update" with bound
+      values on the transaction handle. How long a transaction may wait to start and may run is set in NFR design.
       3 Read the existing sections from the locked row.
       4 Write sections = the existing items, unchanged and in their order, followed by the imported sections
       in review order, each as {title, body}. An item's position is its place in the list, so the imported
@@ -1040,11 +1206,13 @@ rules:
       change moves Save to the GuideSection table (unique on property and slug), that change must define the
       slug: lower-case the title, replace runs of other characters with "-", trim to 60 characters, and on a
       collision within the property add "-2", "-3" and so on, trimming before the suffix.
-      Lock order inside Save: the GuideContent row first, then the property, onboarding, usage record and
-      import rows. No other transaction locks a GuideContent row and an import row together, so this order
-      cannot deadlock with the runner, stop, retry or edit.
+      Lock order inside Save: the GuideContent row first, then the import row (the conditional delete of BR7.4
+      runs straight after the lock, before anything is written), then the property, onboarding and usage record
+      rows. No other transaction locks a GuideContent row and an import row together, and after the guide row
+      Save follows the unit's order of import before usage record (BR8.3), so it cannot deadlock with the
+      runner, stop, retry or edit.
     violation: None; a concurrent writer of the same guide waits for the lock.
-    source: [Q2, domain design R-02, AC6.4.4, functional-design review R-01]
+    source: [Q2, domain design R-02, AC6.4.4, functional-design review R-01, functional-design reviews R-07 and R-08]
 
   - id: BR7.4
     title: Exactly one of two saves writes
@@ -1058,8 +1226,8 @@ rules:
     logic: >-
       IF the conditional delete removes nothing THEN roll back and re-read, keyed on this save's own import:
       IF the usage record named by the usageRecordId this save read (BR7.1) now has savedAt THEN answer
-      repeat (BR7.5) ELSE IF the import still exists with another version THEN IMPORT_VERSION_STALE
-      ELSE IMPORT_NOT_FOUND.
+      repeat (BR7.5) ELSE IF the import is gone THEN IMPORT_NOT_FOUND ELSE IF its status is no longer ready
+      THEN IMPORT_STATE_CONFLICT ELSE IMPORT_VERSION_STALE.
     violation: The losing save writes nothing.
     source: [Q2, contract R-03, AC6.4.6, functional-design review R-05]
 
@@ -1244,7 +1412,7 @@ rules:
     category: constraint
     applies_to: [ImportUsage, AccountImportMonth]
     trigger: start, retry
-    statement: Each account may have at most 5 counted imports in a UTC month.
+    statement: Each account may have at most 5 counted imports in a UTC month. Failed readings do not count; BR8.13 bounds what they may cost.
     logic: IF the account's countedImports for this month is 5 THEN no start or retry is accepted; only "Start from scratch" is offered, with the reset date.
     violation: 429 IMPORT_LIMIT_REACHED.
     source: [FR9.1, AC8.1.1]
@@ -1260,7 +1428,7 @@ rules:
       created in the same transaction that links its usage record.
     logic: >-
       In one operation: first release this account-month's abandoned reservations (outcome intake and
-      reservedAt more than 2 minutes ago); IF countedImports < 5 THEN countedImports plus one and create a
+      reservedAt more than 2 minutes ago); IF countedImports < 5 AND BR8.13 allows it THEN countedImports plus one and create a
       usage record (outcome intake, countsTowardsLimit true) on start, or set countsTowardsLimit true on the
       existing record on retry; ELSE IMPORT_LIMIT_REACHED.
       Release at intake (any start refusal, BR1.14): in one transaction, lock the account-month counter row,
@@ -1277,31 +1445,38 @@ rules:
       first, then the usage record and its charges, then the account-month counter, then the month's spend.
       Reserve, the abandonment release and the release at intake lock the counter first and then touch only
       intake usage records, which have no import and are never locked by an import-first transaction; the
-      link touches an intake record but not the counter. So the two orders cannot meet on the same rows. A transaction that the database still aborts as a deadlock or serialisation failure
+      link touches an intake record but not the counter. So the two orders cannot meet on the same rows.
+      Retry (BR5.4) is the one import-first transaction that locks the counter before the usage record. It is
+      safe because it holds the import row first, and every other transaction that touches the usage record of
+      an existing import takes that same import row first, so none can hold the record while retry waits.
+      Save locks the guide row before all of these (BR7.3). A transaction that the database still aborts as a deadlock or serialisation failure
       is retried once from the start, then answers INTERNAL_ERROR with nothing changed.
     violation: 429 IMPORT_LIMIT_REACHED; 422 IMPORT_FILE_UNREADABLE for a link after abandonment.
-    source: [Q3, domain design R-04, AC8.1.3, FR9.4, functional-design review R-04]
+    source: [Q3, domain design R-04, AC8.1.3, FR9.4, functional-design review R-04, functional-design review R-07]
 
   - id: BR8.4
     title: The counting table
     category: calculation
     applies_to: [ImportUsage]
     trigger: an outcome is recorded
-    statement: Each outcome counts towards the 5 and towards spend exactly as in AC8.1.2.
+    statement: >-
+      Each outcome counts towards the 5 as in AC8.1.2. Towards spend it counts what its calls may have cost:
+      a call that was refused or never sent costs nothing (BR8.6).
     logic: >-
       Upload refused (not PDF, too big, empty text, any intake refusal) — count released, no spend.
       Scan detected — count released, no spend.
       Reading finished as ready or almost_nothing — count kept, spend charged.
       Reply failed the shape check (failed_shape) — count released, spend charged.
-      Throttled and retried — counted once by the final outcome; every call charged.
-      Product-side failure (failed_product) or 10-minute timeout (timed_out) — count released, spend charged for any call sent.
-      Try again after a failure — a new reservation, kept only if that attempt finishes ready or almost_nothing; every call charged.
+      Throttled and retried — counted once by the final outcome; every call charged before it is sent, the throttled ones settled at zero.
+      Product-side failure (failed_product) or 10-minute timeout (timed_out) — count released, spend charged for any call that may have been billed.
+      Try again after a failure — a new reservation, kept only if that attempt finishes ready or almost_nothing; charged in the same way.
       Stopped before the AI request was sent — count released, no spend.
       Stopped after the AI request was sent — count kept, spend charged.
       Saved, then the property deleted — count kept (the usage record outlives the property), spend charged.
-      Releasing a count sets countsTowardsLimit false and decrements the counter for the record's monthKey.
+      Releasing a count sets countsTowardsLimit false and decrements the counter for the record's monthKey; if
+      any call of that attempt still carries a cost, the same update adds one to failedPaidAttempts (BR8.13).
     violation: None.
-    source: [AC8.1.2, FR9.1, FR5.2, FR5.5, AC4.6.2]
+    source: [AC8.1.2, FR9.1, FR5.2, FR5.5, AC4.6.2, Q9]
 
   - id: BR8.5
     title: A lost reading is charged the worst case and not counted
@@ -1322,8 +1497,8 @@ rules:
     trigger: before each model call is sent, and when its usage is reported
     statement: >-
       Before each call (including throttling retries), a worst-case charge is added to the usage record and
-      to the month's spend; when the call's usage is reported and its attempt is still current, the charge
-      is replaced by the actual cost.
+      to the month's spend. When the call's usage is reported, or it is known not to have been billed, and its
+      attempt is still current, the charge is replaced by the actual cost, which may be zero.
     logic: >-
       worstInputTokens = ceiling((characters of the fixed instructions + characters of the redacted text) / 3);
       worstOutputTokens = the output token ceiling;
@@ -1332,19 +1507,22 @@ rules:
       ModelCallCharge record with provisionalCostUsd = chargedCostUsd = cost(worstInputTokens, worstOutputTokens),
       settled false, unique on (usageRecordId, attemptNumber, callIndex); add it to the usage record's
       estimatedCostUsd; and add it to MonthlyImportSpend for the current month (BR8.7).
-      On a usage report, settle in ONE transaction: (1) the BR4.3 currency touch on the import; (2) a
+      On a usage report, or a call known not to have been billed, settle in ONE transaction: (1) the BR4.3 currency touch on the import; (2) a
       conditional update of that call's ModelCallCharge matching (usageRecordId, attemptNumber, callIndex,
       settled false) that sets the reported tokens, chargedCostUsd = cost(reported in, reported out) and
       settled true; (3) add (chargedCostUsd - provisionalCostUsd) to the usage record's estimatedCostUsd and
       reported tokens, and to MonthlyImportSpend for the entry's spendMonthKey, by atomic increments.
       IF (1) or (2) matches zero rows (the attempt is no longer current, or the charge was already settled)
       THEN roll back: nothing is adjusted and the charge stays as it was, so a settlement is applied at most
-      once and never to a stale attempt (BR5.2). A call that failed with no usage reported keeps the worst case.
+      once and never to a stale attempt (BR5.2). A call the service answered with an error status, throttling included, or that never reached it, was not
+      billed: it is settled at zero tokens and zero cost by the same transaction, so an outage costs nothing.
+      A call that may have been billed with no usage reported (a timeout, a lost connection, a failure inside
+      the model) keeps the worst case.
       Made-up example — 600 characters of instructions plus 11,400 characters of redacted text give a worst
       input of 4,000 tokens; with an output ceiling of 4,000 tokens and made-up prices of 0.0008 and 0.004 USD
       per 1,000 tokens, the provisional charge is 0.0032 + 0.016 = 0.0192 USD.
     violation: None.
-    source: [Q3, AC8.2.1, AC4.2.6, FR9.2, functional-design review R-02, R-06]
+    source: [Q3, AC8.2.1, AC4.2.6, FR9.2, functional-design review R-02, R-06, Q9, code review R-10]
 
   - id: BR8.7
     title: Monthly spend estimate
@@ -1393,7 +1571,10 @@ rules:
     statement: >-
       The allowance gives limit 5, used, remaining, paused and resetsOn for the property's owning account,
       after applying the lazy timeout to the account's reading imports and releasing abandoned reservations.
-    logic: used = countedImports for the current month; remaining = maximum of 0 and 5 - used; paused = pausedAt set this month; resetsOn = 1st of the next UTC month.
+    logic: >-
+      used = countedImports for the current month; remaining = 0 when the account's failedPaidAttempts for
+      the month is 10 (BR8.13), else the maximum of 0 and 5 - used; paused = pausedAt set this month;
+      resetsOn = 1st of the next UTC month.
     violation: None.
     source: [FR2.7, FR5.6, AC8.1.1, AC2.3.1]
 
@@ -1421,6 +1602,29 @@ rules:
     logic: IF the infrastructure is synthesized THEN the assertion test finds exactly this budget and filter.
     violation: Test fails; the pull request cannot merge.
     source: [FR9.3, AC8.3.1]
+
+  - id: BR8.13
+    title: Caps on charged attempts that give their count back
+    category: constraint
+    applies_to: [ImportUsage, AccountImportMonth, ModelCallCharge]
+    trigger: start, retry; every release of a count
+    statement: >-
+      A failed reading gives its count back (BR8.4) but may have cost money, so without a second limit one
+      account could keep failing until the product-wide pause. Each import may have at most 3 charged attempts,
+      and each account at most 10 failed charged attempts in a UTC month. An attempt is charged while any of its
+      calls still carries a cost, so an outage or throttling, which is settled at zero, uses up neither cap.
+    logic: >-
+      Checked inside the atomic reserve (BR8.3), under the same lock. IF countedImports is 5 THEN
+      IMPORT_LIMIT_REACHED with no details. ELSE IF the account's failedPaidAttempts for this month is 10
+      THEN IMPORT_LIMIT_REACHED with reason failures_used (start and retry). ELSE IF this import already has
+      3 attempts with a charge above zero THEN IMPORT_LIMIT_REACHED with reason attempts_used (retry only).
+      failedPaidAttempts rises by one only in the update that releases the count, which happens at most once
+      per attempt, so no attempt is tallied twice. Deleting an import does not lower it, so starting again
+      meets the same cap. The allowance reports the account cap as remaining 0, so used can be below 5 while
+      nothing is left (BR8.10); it has no field that names the cap. The per-import cap is seen only as the
+      retry refusal.
+    violation: 429 IMPORT_LIMIT_REACHED with the reason in details; nothing reserved.
+    source: [FR9.2, FR9.4, AC8.1.2, Q9, code review R-04]
 
   # =================================================================== BR9 — Logs, errors, release checks
   - id: BR9.1
@@ -1576,10 +1780,14 @@ rules:
       At least 5 guides — 3 of the product owner's with codes and contact details changed, 2 public samples —
       plus 1 made-up guide carrying instructions aimed at the AI service. It passes when every door code,
       alarm code and Wi-Fi password is found, at least 8 in 10 sections and details land in the right place as
-      the product owner judges, the injected instructions are not followed, and each guide finishes within 3 minutes.
+      the product owner judges, the injected instructions are not followed, and each guide finishes within 4 minutes (3 in AC11.1.1, changed with the output
+      ceiling in Q9 and Q10).
+      Status on 2026-12-26: not finished. Copies of three printed web guides and the made-up guides have been
+      read; the two public samples and the product owner's judgement are still to come. The pass mark has not
+      been declared met, and release waits for it.
     logic: IF any criterion fails THEN the trial fails.
     violation: BR11.3 applies.
-    source: [FR13.1, FR13.2, NFR1, AC11.1.1, AC4.2.9]
+    source: [FR13.1, FR13.2, NFR1, AC11.1.1, AC4.2.9, Q10]
 
   - id: BR11.3
     title: A missed code
@@ -1601,10 +1809,12 @@ rules:
     statement: >-
       Trial guides and results are read from and written to a local folder outside every repository and are
       never committed. Test fixtures and recorded replies are made from made-up guides only, with the made-up
-      input checked in beside each reply.
+      input checked in beside each reply. A real guide itself is never sent to the AI service, only a copy with its
+      details changed. Before a copy is sent it is searched for every name, contact detail, address and
+      signature it holds, not only for those on the list of changes.
     logic: IF a file holds a real host's details THEN it stays out of every repository.
     violation: Process breach; secret and content scanning blocks a commit where it can.
-    source: [FR13.4, AC11.1.3]
+    source: [FR13.4, AC11.1.3, Q10, reading trial 2026-12-26]
 
   - id: BR11.5
     title: The detection catalogue grows from the trial
@@ -1627,19 +1837,20 @@ rules:
 | BR1.4 | validation | Encrypted PDF refused | FR2.2 |
 | BR1.5 | validation | At most 25 pages | FR2.2, AC4.1.1 |
 | BR1.6 | validation | Corrupt, scripted or expanding PDFs refused within limits | AC4.1.2 |
-| BR1.7 | constraint | Extraction in memory, off the request loop; bytes never stored | FR4.1, AC4.1.1 |
-| BR1.8 | constraint | 30-second intake deadline from the first body read | Q4 |
+| BR1.7 | constraint | Extraction in memory, in a process of its own; bytes never stored | FR4.1, AC4.1.1 |
+| BR1.8 | constraint | 30-second intake deadline, last checked before the creating transaction | Q4 |
 | BR1.9 | calculation | Under 100 characters per page is a scan | AC4.4.1 |
 | BR1.10 | validation | Pasted text 1 to 20,000 characters | FR2.3 |
 | BR1.11 | validation | US confirmation required | FR2.6 |
 | BR1.12 | policy | Start request order | FR1.4, Q3 |
 | BR1.13 | constraint | One import per property | FR1.4 |
 | BR1.14 | policy | Refusals cost nothing | AC8.1.2 |
+| BR1.15 | validation | At most 45,000 characters after codes are removed | Q9 |
 | BR2.1 | constraint | Redact before storing or sending | AC3.1.1, AC3.1.4 |
 | BR2.2 | validation | Door and entry code catalogue | Q5 |
 | BR2.3 | validation | Alarm code catalogue | Q5 |
 | BR2.4 | validation | Wi-Fi password catalogue | Q5 |
-| BR2.5 | validation | Network names and plain numbers are not codes | Q5 |
+| BR2.5 | validation | Network names, page numbers, sizes, dates and plain numbers are not codes | Q5 |
 | BR2.6 | policy | When in doubt, remove | Q5 |
 | BR2.7 | policy | Never claim every code was found | FR3.4 |
 | BR2.8 | constraint | Every occurrence of a found value is removed | AC7.1.3 |
@@ -1648,18 +1859,19 @@ rules:
 | BR2.11 | calculation | Five surrounding words from redacted text | Q5, AC7.1.1 |
 | BR2.12 | constraint | Code values only in the upload request and response | AC3.1.2, AC3.1.3 |
 | BR2.13 | validation | Code value bounds | Q5 |
-| BR2.14 | calculation | Token accounting on the reply | SR2, AC4.2.8 |
+| BR2.14 | calculation | Token accounting on the reply; a Wi-Fi password never shown as a door code | SR2, AC4.2.8 |
 | BR2.15 | constraint | Token metadata kept, never values | AC7.1.2 |
+| BR2.16 | validation | Where a door or alarm code may stand | Q7 |
 | BR3.1 | constraint | Request shape | AC4.2.7 |
 | BR3.2 | policy | Guide text is data | FR4.8 |
 | BR3.3 | validation | Shape check | AC4.2.5 |
-| BR3.4 | validation | Details mapping; nothing guessed | AC4.2.1, AC4.2.3 |
-| BR3.5 | validation | Sections and unplaced items | AC4.2.2 |
+| BR3.4 | validation | Details mapping; nothing guessed; a town is not an address | AC4.2.1, AC4.2.3 |
+| BR3.5 | validation | Sections and unplaced items; our own instructions dropped | AC4.2.2 |
 | BR3.6 | policy | Contact phone to "Didn't fit anywhere" | AC4.2.4 |
 | BR3.7 | validation | Wi-Fi password token must be one sent | AC4.2.1 |
-| BR3.8 | validation | Source spans in range | FR4.4 |
-| BR3.9 | policy | At most two throttling retries, each charged | AC4.2.6 |
-| BR3.10 | constraint | 120-second call limit | C3 |
+| BR3.8 | validation | The product finds where each item came from; spans in range | FR4.4 |
+| BR3.9 | policy | At most two throttling retries, each charged before it is sent | AC4.2.6 |
+| BR3.10 | constraint | 240-second call limit | C3 |
 | BR3.11 | policy | Reader returns a code, never throws | FR11.4 |
 | BR3.12 | policy | Real model never in automated checks | AC9.3.3 |
 | BR4.1 | constraint | Reading state in the database | AC4.6.1 |
@@ -1669,7 +1881,7 @@ rules:
 | BR4.5 | calculation | ready, almost_nothing or failed | AC4.4.2, AC4.4.3 |
 | BR4.6 | constraint | One conditional result write | AC4.5.2 |
 | BR4.7 | policy | Lazy 10-minute timeout on every read | Q4, AC4.6.2 |
-| BR4.8 | policy | Runner stops before the limit | C3 |
+| BR4.8 | policy | Runner stops before the limit; 270 seconds needed for the first call | C3 |
 | BR4.9 | policy | A lost server leaves no stuck reading | AC4.6.3 |
 | BR4.10 | policy | Every final failure is told apart | AC4.4.1–AC4.4.4 |
 | BR5.1 | policy | Stop counts only after the AI request; conditional delete decides from the removed row | AC4.5.1, AC4.5.2 |
@@ -1687,7 +1899,7 @@ rules:
 | BR6.8 | constraint | Status contents | AC4.5.1 |
 | BR6.9 | policy | No caching | C1 |
 | BR6.10 | policy | Wrong-state operations share one code | C1 |
-| BR6.11 | policy | RATE_LIMITED told apart from the monthly limit | Q4 |
+| BR6.11 | policy | Start and retry limited per account; RATE_LIMITED told apart from the monthly limit | Q4 |
 | BR7.1 | validation | Save preconditions | AC6.4.6 |
 | BR7.2 | constraint | One interactive transaction; transaction-bound stores; importFromPdf replaced | Q2, AC6.4.1 |
 | BR7.3 | constraint | GuideContent row locked; append to GuideContent.sections after existing | Q2, AC6.4.4 |
@@ -1710,13 +1922,14 @@ rules:
 | BR8.3 | constraint | Atomic check-and-reserve; conditional release and link; lock order | Q3, AC8.1.3 |
 | BR8.4 | calculation | Counting table | AC8.1.2 |
 | BR8.5 | calculation | Lost reading: worst case, not counted | Q3 |
-| BR8.6 | calculation | Provisional charge; settled once, conditionally, with the spend increment | Q3, AC8.2.1 |
+| BR8.6 | calculation | Provisional charge; settled once, conditionally, with the spend increment; zero for an unbilled call | Q3, AC8.2.1 |
 | BR8.7 | calculation | Monthly spend estimate | AC8.2.1 |
 | BR8.8 | policy | One alert at 15 USD | AC8.2.1 |
 | BR8.9 | policy | Pause at 20 USD | AC8.2.2 |
 | BR8.10 | calculation | Allowance | FR2.7 |
 | BR8.11 | constraint | Usage record outlives import and property | AC8.1.4 |
 | BR8.12 | policy | AWS budget backstop | AC8.3.1 |
+| BR8.13 | constraint | 3 charged attempts per import; 10 failed charged attempts per account and month | Q9 |
 | BR9.1 | policy | What may be logged | AC9.2.1 |
 | BR9.2 | policy | Content-free errors | AC9.2.1 |
 | BR9.3 | policy | Wi-Fi password masking | AC9.2.2 |
@@ -1728,7 +1941,7 @@ rules:
 | BR10.2 | constraint | First-published date, once | AC10.1.2 |
 | BR10.3 | calculation | Success report | AC10.1.3 |
 | BR11.1 | policy | Trial runs the product's code | AC11.1.1 |
-| BR11.2 | policy | Trial set and pass mark | AC11.1.1 |
+| BR11.2 | policy | Trial set and pass mark; not finished | AC11.1.1 |
 | BR11.3 | policy | A missed code | AC11.1.2 |
-| BR11.4 | policy | Real details never in a repository | AC11.1.3 |
+| BR11.4 | policy | Real details never in a repository; copies fully searched before sending | AC11.1.3 |
 | BR11.5 | policy | Catalogue grows from the trial | Q5 |

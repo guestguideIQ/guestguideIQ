@@ -13,6 +13,68 @@ This section is current where it differs from the Bolt sections below, which are
 - The B2 failure is the linear-time detection test, which is sensitive to load. It passed 6 of 6 when rerun by itself. The two commits that steady it (`720230a`, `3378086`) are on B3, not B2.
 - The PostgreSQL tests (117 on B3) have still never run anywhere. CI runs them once a pull request is open.
 
+## Reading trial results (2026-12-26)
+
+This section is current where it differs from anything below, including every statement that the trial had not been run. It answers plan Step 8 in part: **the two public sample guides have not been run, and the BR11.2 pass bar has not been signed off.** The trial was run by hand from B3, on Claude Haiku 4.5 through the US inference profile, never in an automated check. The guides and results stay outside every repository.
+
+### What was run
+
+| Set | Runs | Last result |
+|---|---|---|
+| 6 made-up guides, one with instructions aimed at the AI service | 4 (three of them after fixes) | All read. 60 of 60 details right, no code in what was sent, the planted instructions not followed |
+| Copies of 3 of the team's own guides (printed web pages), house pages only, with made-up names, contacts, addresses and passwords | 3 (the second on two of the three) | All read. 26 of 27 details right, no password in what was sent |
+
+- **Time:** the longest made-up guide (36,532 characters) took 73 s, and the copies 15 to 36 s, against the 4-minute limit. The slowest call was 84 s, one that ended at the reply limit.
+- **Reply size:** the longest guide used 11,374 of the 16,384 tokens allowed.
+- **Cost:** about $0.81 in all ($0.61 made-up, $0.20 copies, including one extra call to see a refused reply), worked out from token counts at $1 in and $5 out per million. It is not a bill.
+- **The one detail missed:** a host name that appears only in the sign-off. The line was kept among the unplaced items.
+
+### What it found, and the repairs
+
+Committed on B3 as `e943e2b` (made-up guides) and `7799d2d` (copies), both pushed to draft pull request guestguideiq-app 75.
+
+| Found | Repair |
+|---|---|
+| A town was given as the address; smoking allowed only outside was read as allowed | Instructions, and a check in the reply parser for a place name on its own |
+| Sentences, conditions and the guide's own headings were lost | Instructions: keep the full wording, keep the headings, leave nothing out |
+| The longest guide overran the reply limit once the AI was asked for the position of every item | Positions of sections and unplaced items are found by our own code (`sourceLocator.ts`) |
+| Page numbers, ranges, sizes and dates were taken for codes | `codeCatalogue.ts`. The Wi-Fi password in each original guide was still found, checked on this machine only |
+| A whole reading was refused because the unplaced items came back as plain strings | The parser accepts both forms |
+| A Wi-Fi password printed twice was written out as the smart-lock code | The parser removes it and the code is reported as not placed. An instruction was added too, but **did not stop it** in the last run; the parser is the control |
+| The network name was copied in capitals from a heading | The parser prefers the guide's mixed-case spelling |
+| The home's description and amenities were left out, while menus and map pins filled the unplaced items | Instructions |
+| One of our own instructions came back as guide text | The parser drops it |
+
+### A real detail that was sent
+
+One real host name was left in a copy and sent to the AI service three times: in two trial runs and one extra call. The check on the copies looked only for names on the swap list, and this one was not on it. The guide's passwords, phone number, address and email had been replaced. The copy was corrected, and all three copies were then searched for any name, contact or signature, not only listed ones, before the last run. For later copies, use that wider search from the start.
+
+### Checks
+
+On this machine with `7799d2d`: 1,840 passed, 118 skipped (PostgreSQL), lines 93.33%, types, lint and formatting clean. The pull request's own checks on `7799d2d` had not been looked at when this was written.
+
+### Known limits
+
+- The copies hold text taken from the originals and printed again, so the originals' own page layout has not been tried through the product.
+- **Decision needed before release:** all three originals are over the intake limits (29, 54 and 39 pages against 25; two over 10 MB; two over 45,000 characters). Either raise the limits or ask hosts for only the house pages.
+- Small flaws left for the host to tidy: an odd "Smart lock code ." where the wrong code was removed, a repeated line among the unplaced items, and house rules sometimes grouped in one section.
+- Claude Haiku 4.5 is past its earliest retirement date (2026-10-16). A change of model calls for the trial again.
+
+## First PostgreSQL run, and what it found (2026-12-26)
+
+This section is current where it differs from anything below, including every statement that the PostgreSQL tests and the image build had never run. Draft pull request guestguideiq-app 75 (B3 onto B2) ran them for the first time. On `1ade693`, 2 of 1,887 tests failed. Both showed faults in the product code; fixed in `3154414`.
+
+| Fault | Repair |
+|---|---|
+| Settling a call for less than its worst case always failed (BR8.6). The month's spend was changed by an upsert whose insert half held the negative difference, and PostgreSQL applies the `>= 0` check to that row before it sees the conflict. The worst case would have stayed on the month's spend, so the cap would have been reached early | A settlement only updates the month's row, which its charge created (`adjustSpend`, `importUsage.ts`) |
+| A deadlock on the counter's lock was never re-run (RL-7). The lock is a raw query, so Prisma reports `P2010` around PostgreSQL's `40P01`, not `P2034` | `isRetryableTransactionFailure` also accepts `P2010` around `40P01` or `40001` |
+
+The settlement test also held a wrong expected value, put there by an earlier repair; corrected, and it now checks the month's spend too. The in-memory double has no such check on amounts, so it could not show the first fault.
+
+Checks: every step of the pull request's checks passes on `3154414`, among them the PostgreSQL tests, the migrations and reading a PDF inside the runtime image. Locally: 1,772 passed, 118 skipped, lines 93.15%.
+
+Official review: the human chose (2026-12-26) to reopen it by restarting the build phase from functional design, after the reading trial, so that the other units keep their design stages.
+
 ## Repairs after the second unofficial check (2026-12-25)
 
 All the repairs in this and the four sections below are committed on B3 as `1ade693` and pushed. Where those sections say "uncommitted", that was true when they were written.
