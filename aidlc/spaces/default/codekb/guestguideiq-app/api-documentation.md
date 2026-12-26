@@ -1,7 +1,8 @@
 # API Documentation — `guestguideiq-app`
 
-**Derived from** two passes:
-- The **focused scan of 2026-09-30** at `ce69629`. It re-derived every endpoint under `src/poi/`, `src/guide/`, `src/guestcontext/`, `src/locality/` and `src/guestaccess/`, plus the skimmed `PATCH /v1/properties/:id` coordinate rule.
+**Derived from** three passes:
+- The **focused scan of 2026-10-17** at `80ca393` (intent `261014-guide-import-wizard`). It re-derived every endpoint under `src/onboarding/`, `src/guide/` and `src/property/`, the internal `ChatProvider` port in `src/chat/`, and the request limits set in `src/app.ts`. Sections marked "(verified at `80ca393`)" come from it.
+- The **focused scan of 2026-09-30** at `ce69629`. It re-derived every endpoint under `src/poi/`, `src/guide/`, `src/guestcontext/`, `src/locality/` and `src/guestaccess/`. Its sections outside `src/guide/` were **not re-verified at `80ca393`**.
 - The **prior full scan** at `76d190d`, preserved for the other surfaces and marked *(carried forward, not re-verified)*.
 
 > There is **no OpenAPI, Swagger or JSON Schema document**. Since the prior scan, `docs/frontend-contract-delta.md` has become the hand-kept contract note (skimmed at `ce69629`). This file and that document together are the most complete contract available.
@@ -45,18 +46,70 @@ This is the summary for the Places filters. The endpoint detail follows in A.4, 
 
 ---
 
-## A.1 Health, A.2 Identity, A.3 Onboarding *(carried forward from `76d190d`, not re-verified)*
+## Request Limits and Transport (verified at `80ca393`)
+
+These apply to every Surface A route and constrain any upload design:
+- **Body size.** `Fastify({ logger: … })` at `src/app.ts:122` sets no `bodyLimit`, so Fastify's **1 MiB** default applies. A larger body is refused with `413` before any handler runs.
+- **Content types.** Only Fastify's built-in JSON and plain-text parsers are registered. **No multipart parser** (`@fastify/multipart` is not a dependency), so a `multipart/form-data` file upload is refused today with `415`.
+- **CORS.** Driven by `ALLOWED_ORIGINS` and `ALLOWED_ORIGIN_SUFFIXES` (`src/config.ts:129-130`). Both empty disables cross-origin access. Allowed methods are `GET`, `POST`, `PATCH`, `DELETE` and `OPTIONS`.
+- **Client address.** `trustProxy` is not set, so behind the ALB `request.ip` is the load balancer's address. Every per-IP rate limit therefore buckets all clients together (TD-34).
+- **Upstream timeout.** The public ALB keeps the default 60-second idle timeout (`infra/lib/backend-api-stack.ts:406`). A request that holds the connection longer without sending bytes is cut off by the load balancer, not by the app.
+- **Ownership.** Every property-scoped route runs `preHandler: [authenticate(jwtSecret), requireOwnership(properties, 'propertyId')]`. Ownership is read from the path parameter.
+
+## A.1 Health, A.2 Identity *(carried forward from `76d190d`, not re-verified)*
 
 At `76d190d` the surface was:
 - `GET /health` and `GET /health/ready`;
-- `POST /v1/accounts`, `POST /v1/auth/login`, `POST /v1/auth/reset/request`, `POST /v1/auth/reset/confirm` and `POST /v1/auth/refresh`, using a 15-minute access token and a 7-day rotating refresh token;
-- the four-step onboarding machine under `/v1/onboarding/*`.
+- `POST /v1/accounts`, `POST /v1/auth/login`, `POST /v1/auth/reset/request`, `POST /v1/auth/reset/confirm` and `POST /v1/auth/refresh`, using a 15-minute access token and a 7-day rotating refresh token.
 
-The prior scan recorded these gaps: no current-user endpoint, no logout, reset tokens discarded, and no server-side PDF parsing. None of it was re-read at `ce69629`. The owner stay routes now take an explicit `propertyId` because accounts can own several properties, so claims such as "the JWT carries the one `propertyId`" should be treated as possibly stale.
+The prior scan recorded these gaps: no current-user endpoint, no logout and reset tokens discarded. None of it was re-read since. Accounts can now own several properties, so claims such as "the JWT carries the one `propertyId`" should be treated as possibly stale.
 
-## A.4 Property Guide: `src/guide/routes.ts` (verified at `ce69629` for the parts listed)
+## A.3 Onboarding: `src/onboarding/routes.ts` (verified at `80ca393`)
 
-- `GET /v1/guides/:id` returns the owner guide view, including `favoritedPOIIds` (`guide/routes.ts:22-29`). The owner view keeps the **full** favourite set, including places a stance now hides from guests (`src/guide/service.ts:134-144`).
+**This supersedes the prior scan's `/v1/onboarding/*` paths.** Onboarding is per property. Every route is bearer-authenticated and ownership-checked, and each returns the status `{ currentStep: 'property_basics' | 'content_source' | 'content_review' | 'confirm', completed: boolean }`.
+
+| Method | Path | Body | Required step | Effect |
+|---|---|---|---|---|
+| GET | `/v1/properties/:propertyId/onboarding` | — | any | Status. `404` if no progress row. |
+| POST | `…/onboarding/property-basics` | `{ name }` | `property_basics` | Sets the name (required, trimmed), advances to `content_source` |
+| POST | `…/onboarding/content-source/scratch` | — | `content_source` | Ensures an empty guide, advances to `content_review` (BR3.6) |
+| POST | `…/onboarding/content-source/pdf` | `{ succeeded: boolean, sections?: { title: string, body: string }[] }` | `content_source` | **No file.** On `succeeded: true`, replaces the guide's sections with the client's array, unvalidated (BR3.5, written as draft). On `false`, writes nothing (BR3.4). Advances to `content_review` either way. A missing body is treated as `{ succeeded: false }`. |
+| POST | `…/onboarding/content-review/confirm` | — | `content_review` | Advances to `confirm` |
+| POST | `…/onboarding/finish` | — | `confirm` | Sets `completedAt`; `completed: true` |
+
+Out of order, every step returns `409 CONFLICT` with the message `Onboarding is at step "<actual>", not "<expected>"`. There is no route back to an earlier step.
+
+## A.3a Property details: `src/onboarding/propertyRoutes.ts` (verified at `80ca393`)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/v1/properties/:propertyId` | — | `200` with the saved arrival facts for the owner's edit form, **including `wifiPassword` in clear text**. The route comment says the body "must never be logged"; the redaction list does not enforce that (TD-31). |
+| PATCH | `/v1/properties/:propertyId` | `name?` plus any of `address`, `wifiNetwork`, `wifiPassword`, `hostName`, `hostEmail`, `checkInTime`, `checkOutTime`, `quietHoursStart`, `quietHoursEnd`, `petsAllowed`, `smokingAllowed`, `partiesAllowed`, `latitude`, `longitude` | `200` with the updated details. An absent key leaves the field alone; `null` clears it. `name` cannot be blanked. Paired fields are checked against the row after the patch (`assertPairedFields`). A body naming no known field returns `400 VALIDATION_ERROR` ("Nothing to update"). |
+
+Text fields are length-limited by the parser and by the columns (`wifiNetwork` and `wifiPassword` are `VarChar(120)`); times are `HH:MM`. **No field exists for door or alarm codes.**
+
+## A.3b Property creation and billing: `src/property/routes.ts` (verified at `80ca393`)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/v1/properties` | `{ name? }` | `201` with the new property. The locality is resolved from the request's own host, never from the body (BR1.2). |
+| PATCH | `/v1/properties/:propertyId/billing` | `{ enabled }` | `200`. A separate route so a rename can never carry a billing change. |
+
+## A.4 Property Guide: `src/guide/routes.ts` (verified at `80ca393`; place details from `ce69629`)
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/v1/guides/:propertyId` | — | `200` owner guide view: `sections`, `publishStatus`, favourites |
+| PATCH | `/v1/guides/:propertyId` | `{ sections: { title, body }[] }` | `200`. **Replaces the whole array.** Only `Array.isArray` is checked; a missing or misspelled `sections` key returns `400` (the route deliberately has no `?? []`). |
+| POST | `/v1/guides/:propertyId/publish` | — | `200`, `publishStatus: 'published'` |
+| POST | `/v1/guides/:propertyId/unpublish` | — | `200`, `publishStatus: 'draft'` |
+| POST | `/v1/guides/:propertyId/favorites` | `{ itemType, itemId }` | `200` |
+| DELETE | `/v1/guides/:propertyId/favorites/:itemType/:itemId` | — | `200` |
+
+- **Sections have a single copy.** `publishStatus` is a flag beside them, so a `PATCH` to a published guide changes what guests see immediately. There is no draft copy of sections for a live guide.
+- **Section storage.** Sections are stored in the `GuideContent.sections` JSON column. The `GuideSection` table is not read or written by any endpoint.
+- No per-section limits exist on `title` or `body` length or on the number of sections; only the 1 MiB body limit bounds them.
+- `GET /v1/guides/:id` includes `favoritedPOIIds` (`guide/routes.ts:22-29`). The owner view keeps the **full** favourite set, including places a stance now hides from guests (`src/guide/service.ts:134-144`, verified at `ce69629`).
 - `POST /v1/guides/:id/favorites` and `DELETE /v1/guides/:id/favorites/...` pick or unpick a place (`guide/routes.ts:65-96`). **A pick also writes a `PropertyListing` row with stance `featured`** (`src/guestcontext/service.ts:822-836`), so the legacy favourite and the listing stay in step.
 - The prior scan documented section editing (a full replace), publish and unpublish. They are carried forward and were not re-verified.
 
@@ -211,9 +264,31 @@ The team's backend follow-up (the `ALLOWED_ORIGINS` fix) may have changed CORS s
 | Filtering, sorting or pagination on any list | **Missing** |
 | Coordinates on host-added places | **Missing** (A.10) |
 | Machine-readable contract | **Missing**; only the hand-kept `docs/frontend-contract-delta.md` exists |
+| File upload (multipart or raw body) on any route | **Missing** at `80ca393`; the 1 MiB JSON limit applies everywhere |
+| Server-side document reading (PDF text, AI extraction) | **Missing** at `80ca393`; the "PDF" route takes pre-extracted sections |
+| Import job status or draft read and write | **Missing** at `80ca393` |
+| Section merge, or a section draft separate from the live guide | **Missing** at `80ca393`; both writers replace the live array |
+| Re-import after onboarding | **Missing**; the onboarding import is `409`-locked outside `content_source` |
+| A field for door or alarm codes | **Missing**; only `wifiPassword` exists |
 | `GET /v1/subscriptions`, current user, logout, chat history | Missing at `76d190d` *(carried forward, not re-verified)* |
 
 ---
+
+## A.14 Internal port: `ChatProvider` (verified at `80ca393`)
+
+Not an HTTP surface, but it is the only AI contract in the codebase.
+
+```ts
+// src/chat/provider.ts
+interface ChatProvider {
+  reply(message: string, context: GroundingContext): Promise<ChatProviderReply>; // { text: string }
+}
+class NullChatProvider implements ChatProvider { /* always throws ChatProviderNotConfiguredError */ }
+```
+
+- `resolveChatProvider` (`src/wiring.ts:61-67`) returns `NullChatProvider` for `CHAT_PROVIDER` unset or `"null"` (`src/config.ts:122`) and **throws at startup** for anything else.
+- The port is chat-shaped: one message in, one `{ text }` reply out, grounded on curated items. An extraction reader (document in, structured sections and property facts out) is a different contract and does not fit it.
+- `src/chatmodule/service.ts` (skimmed) retries a failed `reply` once after 1 second and returns `lastError.message` in the `504` `details` (`:189`). It never races the call against a timer.
 
 # Surface B: u1 internal API, and Surface C: u2 admin API *(carried forward from `76d190d`, not re-verified)*
 

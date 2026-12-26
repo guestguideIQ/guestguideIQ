@@ -6,341 +6,77 @@
 > not directly.
 
 ## Way of Working
-- **Branching model**: short-lived feature branches, merged via pull request
-  after review. Confirmed for backend work on 2026-09-05 and now confirmed
-  (Q3) to apply to frontend work as well — this is a team-wide habit, not a
-  repo-specific one. The backend repo's own history demonstrates it in
-  practice (16+ PR merges, no direct pushes to `main` observed).
-- **Repository location (confirmed, Q1)**: the frontend (Property Owner +
-  Guest app) lives in **its own new repository**, alongside the backend
-  repository (`guestguideiq-app`) — not as a folder or workspace inside the
-  existing marketing-site repo. This is a fresh decision for this intent, not
-  inherited by analogy from the backend's Q2 answer, which was scoped
-  explicitly to the backend.
-  - **Consequence flagged by review, carried here rather than dropped**: a
-    separate repository means a shared frontend/backend API-types package is
-    not free — it would need to be published (npm registry) or consumed as a
-    git dependency, not just imported across a workspace. There is no
-    OpenAPI document, JSON Schema export, or generated client anywhere in the
-    backend today, so the near-term reality is hand-written frontend types
-    reviewed against `api-documentation.md`, kept in one boundary module (see
-    Code Style). Whether the backend later publishes a machine-readable
-    contract that a generated client can consume is an open decision — see
-    `evidence.md`.
-- **Worktree base/target branches**: org default applies unchanged in the new
-  frontend repository too — base `main`, merge target `main`, squash-merge
-  Bolt branches into `main`.
-- **Commit granularity**: small, single-concern commits, enforced by PR
-  review, matching the backend's practice. No frontend-specific precedent
-  existed to depart from this.
+- **Branching model**: short-lived feature branches, merged via pull request after review, for backend and frontend alike. Both repos show numbered PR merges only (backend #72, frontend #42; no direct pushes to `main`).
+- **Repository location**: the frontend (Property Owner + Guest app) lives in its own repository (`guestguideiq-frontend`), beside the backend repository (`guestguideiq-app`), not inside the marketing-site repo. A separate repository means a shared API-types package is not free: there is still no OpenAPI document, schema export or generated client in the backend, so frontend types are hand-written and reviewed against the backend contract, kept in one boundary module (see Code Style). Whether the backend later publishes a machine-readable contract is an open decision.
+- **Worktree base/target branches**: org default, base `main`, merge target `main`, squash-merge Bolt branches into `main`.
+- **Commit granularity**: small, single-concern commits, enforced by PR review.
+- **Cross-repo features (confirmed, Q6)**: when a feature spans both repos, the backend PR merges first and every build plan states the merge order across the two repos. A dependent unit is cut from the unmerged unit's branch, per the 2026-10-11 correction.
+- **Working-copy hygiene (confirmed, Q6)**: leftover working copies under `<repo>/.claude/worktrees/` are removed from a repo before a build stage starts, with the human's go-ahead whenever one holds unmerged work. They currently exist in both repos and break source snapshots and test collection.
 
 ## Walking Skeleton
-- **Confirmed (Q2): Yes — prove the Owner path.** Build a thin end-to-end
-  slice first — signup through to a published guide — as Bolt 1, solo and
-  gated, approved by the user before remaining Bolts run. Record
-  `skeleton: on` in the scope file governing this intent's Construction
-  phase.
-- **Why the Owner path and not the Guest path**: the Guest path (opening a
-  stay link and viewing a guide) cannot be demonstrated end-to-end today —
-  no endpoint anywhere creates a `Stay`, so the Guest app currently has no
-  supply side. Q8 scopes a backend follow-up to close this gap before
-  frontend Construction starts (see Deployment below); the Owner-path
-  skeleton does not depend on that follow-up landing first.
-- **Confirmed by Q3**: this practice, like the backend's, is scoped per
-  intent — the frontend's walking-skeleton answer is its own decision, not
-  inherited by analogy from the backend's Q3 answer, even though both
-  landed on "yes" for materially similar reasons (proving an unbuilt
-  system's integration points before building out logic).
+- Baseline: a thin end-to-end slice first, solo and gated, user approval before the remaining Bolts run; the answer is decided per intent.
+- **Confirmed (Q2): yes for this intent.** After the reading trial, the first build is pasted text through code removal, one real call to the AI service, the review page and saving, before PDFs and drafts. Record `skeleton: on` in the scope file governing this intent's Construction phase. The reason is that the AI service and file upload are both new to the product, and the AI integration is the one automated checks cannot prove. The one real call in the slice is made by hand; it is not an automated check (see Testing Posture).
 
 ## Testing Posture
 - **Methodology**: custom
-- **Ordering**: write the BDD scenario (given/when/then) first, implement the
-  code to satisfy it, then add lower-level unit tests after implementation.
-  This carries over unchanged from the backend (Q4 in the original backend
-  interview) — the methodology choice was never backend-specific reasoning,
-  and re-affirming it for frontend work required no new interview question
-  this round beyond the Q3 carry-over confirmation.
-- **Frontend specialisation of the Ordering clause (additive, does not
-  weaken the affirmed cadence)**: "lower-level unit tests after
-  implementation" applies to **logic units** — hooks, state reducers, the
-  API client, validators, formatters — where a unit test adds coverage the
-  scenario test does not already provide. For **presentational components**,
-  the scenario test that exercises them is the primary coverage; a
-  component-level unit test is written only when the component carries
-  branching logic of its own, not by default. Writing a component test purely
-  to hit a coverage number, when the scenario already exercised every branch,
-  produces exactly the "meaningless assertions" pattern the team's testing
-  standards guard against.
-- **The frontend's substitution boundary is the network, not the
-  component.** The backend's own scenario tests (`tests/bdd/signup.test.ts`)
-  wire the real application end-to-end and substitute doubles only at the
-  outermost port (the database), never inside the call graph. The frontend
-  equivalent: scenario tests mount the real router/providers/state and
-  substitute only at the network boundary (request interception), never by
-  mocking child components. A scenario test that mocks a component's children
-  inverts the pyramid and couples the test to markup rather than behaviour —
-  this is the failure mode to avoid, named now so it is not rediscovered the
-  hard way in `functional-design`.
-- **What tests run against (confirmed, Q5): both.** Mocked/intercepted
-  network for unit and component tests, plus a thin live-backend end-to-end
-  suite as the drift detector. Every option has a real prerequisite that does
-  not exist today — see Deployment/backend-follow-up below and `evidence.md`
-  Q-J — so "thin" is deliberate: the live-backend suite is scoped narrowly,
-  not the primary gate.
-- **Contract drift is a real, currently-unaddressed risk, not yet a settled
-  practice.** There is no OpenAPI document, no schema export, and no
-  generated client for the backend API, so hand-written frontend fixtures for
-  the mocked-network tests can drift from the real API with no test failing.
-  The live-backend E2E suite (the "both" half of Q5's answer) is the
-  team's chosen compensating control for this, consistent with the human's
-  framing that contract tests matter here specifically to stop mocks
-  drifting. Which mechanism formalises contract verification beyond that
-  — a machine-readable contract added to the backend, or a recorded-response
-  suite re-verified on a schedule — is not yet decided; see `evidence.md`.
-- **Coverage floor**: the org default 80% line-coverage floor for `classic`
-  scope carries over unchanged as the floor — this is additive per `org.md`
-  and is not weakened here. Which coverage tool enforces it depends on the
-  frontend framework, not yet chosen.
-- **The floor needs a declared `include`/`exclude` set to have teeth, and
-  that declaration is a required `domain-design` deliverable, not an
-  afterthought.** The backend's own measured split — 91.15% lines against
-  76.53% branches — shows line coverage overstates rigour even on plain
-  service code; on component/template code the gap is wider still, because a
-  single render assertion executes every line of a template. `domain-design`
-  must state explicitly which paths count (and which are excluded —
-  generated route files, design-system primitives, story files, mock-service
-  definitions) rather than inheriting whatever a framework scaffold ships.
-  Enforce the floor in the test runner's own config (as the backend does in
-  `vitest.config.ts`), not only in the CI workflow, so the same gate fires
-  locally and cannot be bypassed by editing the workflow.
-- **CI gate**: a green CI check — build, lint, type-check, test, coverage —
-  is required before any pull request touching the frontend can merge,
-  matching the backend's practice and now stated to apply team-wide per Q3.
-- **Type-checking as a blocking gate**: whichever frontend language is
-  chosen, the CI gate must include a distinct type-check step separate from
-  build, continuing the explicit fix for the `astro build`-vs-`astro check`
-  gap the marketing site never closed.
-- **Post-deploy verification must be real, not a placeholder.** The
-  backend's `integration-test-staging` and `smoke-test-production` CI jobs
-  are `echo` no-ops today — the backend currently reaches production with no
-  automated post-deploy check of any kind, which is a live instance of the
-  team's own "installed but not enforced" anti-pattern (Q7/Q8's enforcement
-  discipline, applied to deployment verification rather than scanning). The
-  frontend's pipeline must define and run a genuine post-deploy check (at
-  minimum, that the deployed build serves and its core routes respond) as
-  part of its gate — not copy the placeholder shape.
-- **Test pyramid, component/E2E tooling choice, and test-data/fixture
-  strategy**: not decided — correctly deferred to `domain-design`/
-  `functional-design` once the frontend framework is chosen. The backend's
-  test-doubles pattern (one shared fixture module, per-entity factories,
-  every test builds a fresh, independent harness) is a proven asset worth
-  translating deliberately rather than reinventing; it should not be
-  inherited as a constraint (it was itself a deviation forced by no
-  Docker/Postgres in the backend's original generation environment).
-- **Accessibility, flake policy, and NFR/perf testing**: raised by review as
-  genuinely new ground with no workspace precedent, but not yet asked of the
-  human this round. Recorded as open candidates for the next testing-related
-  gate (`domain-design`/`nfr-requirements`) rather than affirmed here — see
-  `evidence.md`.
+- **Ordering**: write the BDD scenario (given/when/then) first, implement the code to satisfy it, then add lower-level unit tests after implementation.
+- **Frontend specialisation (additive)**: unit tests apply to logic units (hooks, reducers, the API client, validators, formatters). For presentational components the scenario that exercises them is the primary coverage; a component-level test is written only when the component has branching logic of its own.
+- **The substitution boundary is the network (frontend) and the outermost port (backend).** Frontend scenario tests mount the real router, providers and state and intercept only at the network boundary. Backend scenario tests wire the real application and substitute doubles only at ports (database, external services), never inside the call graph.
+- **What tests run against**: mocked/intercepted network for unit and component tests, plus a thin live-backend end-to-end suite as the drift detector. **Status: the live-backend suite is specified and not yet wired** (`deploy.yml` says so), so today no frontend fixture is checked against the deployed API and the drift detector does not exist. Treat it as a stated intent, not a running check. This intent adds new response shapes (import job status and draft sections), which widens the unverified surface. Which mechanism formalises contract verification beyond this is still undecided.
+- **AI-backed code (confirmed, Q3)**:
+  - The real model is never called in automated checks. The model sits behind one narrow port, and one fake stands in for it. The fake covers a good reply, an empty reply, broken or truncated output, output that fails the schema, a refusal, a slow reply, a throttled reply, and an instruction hidden inside a guide, which must come back as data and never change behaviour. The fake follows the existing `tests/doubles/fake<Port>.ts` naming.
+  - Model output is untrusted input and is validated against a schema before it reaches a draft.
+  - Recorded real replies are used only if they were made from made-up guides, with the made-up input guide checked in beside each reply. No fixture contains a real host's data, door code or contact detail.
+  - Reading quality is judged on a set of made-up guides, run by hand before release, never as a merge check. Who owns that set and what triggers a re-run (a prompt change, a model change) is for design to settle.
+  - Tests prove three promises: a code never reaches the model (the fake records the exact payload it receives and the scenario asserts the code is absent), a code and guide text never appear in logs (a scenario captures every log line using canary values), and the uploaded PDF is never stored (nothing reaches any repository double with file bytes).
+- **File upload**: scenario tests go through the real HTTP/multipart layer, not a service-level call. Cases: valid file, oversize (at the limit and one byte over), wrong type, type and content that disagree, empty, corrupt, encrypted, text-less scan, high page count, compression-bomb-style file, and a PDF carrying scripts or embedded files; plus pasted listing text that is empty or over the limit.
+- **Time zone (confirmed, Q4)**: frontend tests run with `TZ=UTC` set in the test runner's own config, not only in the CI workflow, so local and CI runs match. It is not wired today (no setting in `package.json`, workflows or vite config).
+- **Accessibility check (confirmed, Q7)**: advisory for now, with the recorded intent to make it blocking once the baseline is clean. It is **not wired in CI**; only a placeholder comment exists. It is not described as running in CI until a workflow runs it.
+- **Coverage floor**: org 80% line coverage, enforced in the test runner's own config as well as CI. Observed: the backend `vitest.config.ts` sets a line threshold of 80 only; the frontend sets lines, functions and statements at 80 and branches at 70, with the include/exclude set declared in the runner config. Whether the backend gains a branch floor is open (the new output parser branches heavily). Open for design: whether the Bedrock adapter is covered by an SDK-mock test of its request shape or excluded with a written reason.
+- **CI gate (observed)**: backend `backend-api` and `admin-api` jobs and frontend `verify` (format, lint, typecheck, coverage, build) run on PRs and are blocking. A green CI check is required before any pull request can merge.
+- **Type-checking as a blocking gate**: the CI gate includes a distinct type-check step separate from build.
+- **Post-deploy verification must be real.** Backend `smoke-test-production` now runs `scripts/smoke-test.mjs` against the live API and frontend `post-deploy-production` runs `scripts/post-deploy-check.mjs`. Backend `integration-test-staging` is still a placeholder body, honestly gated off.
+- **Polling and flake risk**: if extraction runs as a background job the frontend polls, frontend scenarios use fake timers and cover success, failure, still-running and timeout; backend tests use a deterministic in-process runner, not real timers. The team still has no flake policy; that is open for `nfr-requirements`.
+- **Test pyramid, component/E2E tooling and fixture strategy**: the backend pattern (one shared fixture module, per-entity factories, a fresh independent harness per test) is a proven asset to translate deliberately, not a constraint. Performance testing is open for `nfr-requirements`.
 
 ## Deployment
-- **Staging + manual production approval (confirmed, Q6): yes, same as the
-  backend.** Every frontend deploy (Owner and Guest surfaces together, not
-  split) goes to a staging environment first; production requires manual
-  approval. This applies uniformly rather than only to the Owner app, which
-  simplifies the pipeline relative to a two-tier approval split.
-- **The backend's staging tier is not currently real, and the frontend must
-  not copy that.** `deploy-staging` and `integration-test-staging` in the
-  backend's CI are `echo` placeholders; `deploy-production` runs without
-  going through them. The Q6 answer is about what the team wants for the
-  frontend, not a copy of what the backend currently does — the frontend's
-  staging tier and its manual approval gate must both be genuinely wired
-  from day one.
-- **Backend follow-up before frontend Construction starts (confirmed, Q8).**
-  Two backend gaps block frontend Construction and are scoped as a backend
-  follow-up to land first, ahead of the frontend's own work:
-  1. `POST /v1/stays` — no endpoint anywhere creates a `Stay` today, so the
-     Guest app has no supply side to build or test against.
-  2. The CORS/origin fix — production CORS currently allows only
-     `https://guestguideiq.com`; no frontend origin, not even localhost, can
-     call the API; `ALLOWED_ORIGINS` is also missing from the backend's
-     `.env.example`, so a developer following the documented setup silently
-     gets no allowed origins at all.
-  - **Interaction with the token-storage/proxy question (Q7, below):** fixing
-    the allowed origins is part of this follow-up and is independent of
-    which auth-transport direction the team eventually takes. Adding the
-    frontend's dev/CI/staging origins to the allowlist commits the team to
-    neither a same-origin-proxy nor a cross-origin-bearer-token direction —
-    it only unblocks local and CI integration testing.
-- **Token storage and same-origin proxy — deferred to design (confirmed,
-  Q7).** Where the Owner app's access and refresh tokens live (in-memory,
-  browser storage, or behind a same-origin reverse proxy using `HttpOnly`
-  cookies) is not decided now. It is deferred to `nfr-design`/
-  `infrastructure-design`, where the hosting target is chosen.
-  - **Constraint carried forward from the deferral, not lost with it**: the
-    hosting choice made at that stage must not foreclose the same-origin-proxy
-    option. A hosting target that cannot sit behind (or act as) a same-origin
-    proxy — for example one that can only ever serve static assets with no
-    server-side routing capability — would silently decide Q7 for the team.
-    `infrastructure-design` must treat "keeps the proxy option open" as a
-    hosting requirement, not a nice-to-have, given the alternative is a
-    7-day, non-revocable bearer token held in browser-reachable storage with
-    no logout/revocation endpoint on the backend today.
-  - **A related, not-yet-decided input for the same stage**: whether the
-    hosting target can set arbitrary response headers (for a Content-Security
-    Policy and similar security headers) is a second, related constraint on
-    the same decision — flagged here so it reaches `infrastructure-design`
-    alongside the proxy constraint rather than being discovered after a
-    static-only host is already chosen. See `evidence.md` for the full
-    reasoning.
-- **Hosting target**: not decided, dependent on the frontend framework
-  choice and the constraints above. Static hosting (GitHub Pages, the
-  marketing site's current precedent) only works if neither the proxy
-  constraint nor the security-headers constraint above end up mattering;
-  server-capable hosting (CDN + functions, or a container alongside the
-  backend's ECS/Fargate setup) is the fallback if either does.
-- **Secrets handling**: no secret, API key, or credential lives in checked-in
-  code or config, for the frontend exactly as for the backend. Refinement
-  carried from the backend's evidence and made explicit here: **every value
-  reachable from frontend client code is public the moment a user loads the
-  page**, regardless of whether it was ever committed to source control — a
-  framework's public-prefix build-time injection (`PUBLIC_*`, `VITE_*`,
-  `NEXT_PUBLIC_*`) publishes a value into a shipped JS chunk, and a
-  source-tree secret scan does not see that. The marketing site's
-  `PUBLIC_API_BASE_URL` pattern is the correct model for a genuinely public
-  value; nothing that authenticates or authorizes may use the same mechanism.
-- **Artifact versioning/rollback**: not yet decided, same open status as the
-  backend intent recorded for itself — deferred to the upcoming
-  `ci-pipeline`/`deployment-pipeline` stages once the frontend's hosting
-  target is chosen.
-- **Security scanning — applies team-wide (confirmed, Q3)**: dependency-
-  vulnerability scanning and secret scanning, both blocking, extend to the
-  frontend from day one, matching the backend. Two frontend-specific
-  refinements, carried from evidence rather than newly interviewed, so they
-  are recorded as informed practice rather than affirmed mandates (see
-  `evidence.md` for the open decisions this leaves):
-  - secret scanning must also run against the **built output**, not only the
-    source tree, since a build-time-injected secret is invisible to a
-    source-tree scan;
-  - a frontend dependency tree is an order of magnitude larger than the
-    backend's twelve direct dependencies, so the dependency-scan gate needs a
-    triage/suppression policy (owner, reason, expiry per suppressed finding)
-    decided at the same time it is wired, not after the first flood of
-    build-tooling advisories forces it to advisory status.
-- **Supply-chain controls carry over unchanged**: SHA-pinned third-party CI
-  actions, per-job least-privilege `permissions`, and OIDC deploy credentials
-  (no long-lived AWS keys) are observed, deliberately-documented backend
-  practice and apply to the frontend's CI/CD from day one — if anything, OIDC
-  matters more for a frontend deploying to S3+CloudFront, where a long-lived
-  key sitting in repo secrets is a bigger blast radius than on the backend.
+- **Staging + manual production approval (confirmed, Q1): keep the rule as the goal.** The team's intent remains: release through staging with manual approval, for the Owner and Guest surfaces together. Each release made without staging is recorded as an explicit, costed override, as now (the human has overridden twice: places-filters, and guide import per its feasibility Q12 / constraint C-O6).
+- **Observed reality, stated plainly:**
+  - Backend: `deploy-staging` and `integration-test-staging` are gated by `vars.STAGING_ENABLED == 'true'` and skip rather than echo success. `deploy-production` runs only on `workflow_dispatch` against the default branch (a branch guard was added after a feature branch was once deployed); its `needs` no longer include staging.
+  - Frontend: `deploy.yml` has the same shape, gated by `DEPLOY_ENABLED` and `STAGING_ENABLED`, production by `workflow_dispatch` only, followed by a real `post-deploy-production` check. The branch `ci/real-staging-and-approval-gate` exists unmerged.
+  - **There is no real staging environment for either repo.** The human gate is a person choosing to dispatch the workflow. The GitHub `production` environment is a label that scopes the OIDC subject, not a required reviewer (environment protection is unavailable on this private-repo plan).
+- **Backend follow-up for the first frontend build** (`POST /v1/stays`, CORS/`ALLOWED_ORIGINS`) was a prerequisite for the original frontend intent and is carried as history, not as a gate on this intent.
+- **Token storage and same-origin proxy**: decided downstream, unchanged. The hosting choice must not foreclose the same-origin-proxy option, and whether the host can set arbitrary response headers (CSP) is a related input.
+- **Hosting target**: unchanged from the baseline decisions already taken downstream; nothing in this intent reopens it.
+- **Secrets handling**: no secret, API key or credential in checked-in code or config, for frontend and backend alike. Every value reachable from frontend client code is public once a user loads the page; a public-prefix build-time value (`PUBLIC_*`, `VITE_*`) must never authenticate or authorize anything, and any such value added for this feature is public by definition.
+- **AI service credentials and logging (confirmed, Q5, team-wide)**:
+  - Bedrock is reached through the ECS task role with a narrow `bedrock:InvokeModel` statement, never a stored API key. A US cross-region inference profile needs the profile ARN and the underlying foundation-model ARNs for each region it routes to, named explicitly, with no `foundation-model/*` or wildcard region. `InvokeModelWithResponseStream` is granted only if streaming is used. The task role does not hold `bedrock:PutModelInvocationLoggingConfiguration`.
+  - Never log guide text, codes, uploaded files, or what is sent to or returned by an AI service. Request logs carry sizes, counts, durations, outcome codes and error codes only, never `err.message` from the parser or model client and never a raw error object. `LOG_REDACT_PATHS` is a key-path denylist and is a second layer only; the control is a canary-log scenario test.
+  - AI-service request logging stays off, with an automated check that it is off. Model-invocation logging and retention are account-level settings that can change with no PR, so the rule alone is not enough; the mechanism (a post-deploy or scheduled read of the logging configuration, a Config rule, or a CDK synth assertion) is for design to choose.
+  - Uploaded files are handled in memory and not stored. Door codes and similar secrets are removed before content leaves the product.
+- **Checkov and bespoke IAM (proposal, for design)**: the backend Checkov `skip_check` (CKV_AWS_107-111, 23/24/25/40, 60-63) covers IAM checks for the whole template, so the hand-written Bedrock statement would not be examined. Propose a CDK assertion test (`Template.hasResourceProperties`) that pins the exact actions and resource ARNs with no `*`, or narrow the skip list so it no longer covers bespoke policies.
+- **Security scanning**: dependency audit (`npm audit --audit-level=high`) and gitleaks are blocking in both repos, and every package with its own lockfile (backend `admin-api`, `infra/`) is audited. The frontend also scans built output (`scan-built-output`, `gitleaks dir dist/`). Backend SAST: `semgrep ci --config p/ci --config p/typescript` in `backend-api` and `admin-api`. **The frontend has no SAST step**; its lint bans on raw-HTML sinks cover only the patterns they name, and whether the frontend gets semgrep now that it gains an upload surface is open. A dependency-scan triage policy (owner, reason, expiry per suppressed finding) applies, and any new PDF parser joins it. These blocking statuses were read from workflow files only; branch protection was not checked.
+- **Supply-chain controls**: SHA-pinned actions, least-privilege per-job `permissions`, and OIDC deploy credentials (`id-token: write`) with no long-lived AWS keys. **Gap, not compliant practice:** the backend installs semgrep with an unpinned `pip install semgrep` inside a security gate. Fix by pinning the version or using the container image pinned by digest, as the frontend does for gitleaks (version and SHA-256).
+- **Artifact versioning/rollback**: the backend relies on the ECS deployment circuit breaker plus a rollback runbook; a frontend post-deploy failure prints rollback instructions. A lightweight practice, not a tested drill. Do not invent a deployment window or freeze period before team size justifies one.
 
 ## Code Style
-- **Tech stack is not chosen; most of this section is provisional pending
-  `domain-design`/`infrastructure-design`.** What follows is either
-  stack-agnostic (and therefore decidable now) or explicitly marked
-  provisional.
-- **File naming (confirmed, Q4): a file is named after what it exports.**
-  PascalCase when the primary export is a component or class; camelCase
-  otherwise. This resolves a real contradiction in the previously-affirmed
-  rule: a flat "`camelCase.ts` file naming, `PascalCase` for
-  component/class-like constructs" reading breaks on the very first
-  component file (`UserCard.tsx` violates the flat camelCase reading; the
-  component convention every mainstream framework and generator uses). The
-  backend's own file naming is consistent with the "named after what it
-  exports" formulation — it has simply never had a component file to
-  reveal the ambiguity. The directory-carries-the-domain,
-  file-carries-the-layer pattern from the backend also carries forward,
-  framework-independent.
-- **Formatter and linter**: set up a linter and formatter for the frontend
-  and enforce both as a **blocking** PR check from day one, matching the
-  backend's practice and confirmed team-wide per Q3 — explicitly breaking
-  from the existing Astro marketing site, which has zero linter/formatter
-  configuration.
-- **Type-aware linting**: unlike the backend (`parserOptions.project: false`,
-  a named gap), the frontend's linter is configured for type-aware rules
-  from the start. This is not only a code-quality preference: type-aware
-  linting is what lets a rule reason about where a value came from, which is
-  the mechanism the untrusted-render rule below depends on.
-- **API boundary — one module owns the backend, nothing else touches it
-  directly.** Exactly one API-client module makes every request to the
-  backend; no component, page, route, or view calls `fetch` (or the
-  framework's equivalent) directly, and imports flow downward only (UI → view
-  state → API client → transport). This is the stack-agnostic generalisation
-  of the backend's ports-and-adapters lesson — "one narrow port per external
-  dependency, a single composition root, imports only flow downward" — with
-  the backend-specific filenames (`routes.ts`/`service.ts`/`repository.ts`)
-  dropped, since those do not transfer. The reason this is worth stating now,
-  before the stack is chosen: the backend's own architecture notes flag a
-  same-origin reverse proxy as the leading fix for its tenancy constraint,
-  which would also flip the frontend's auth transport from cross-origin
-  bearer tokens to same-origin cookies. If a single API-client module owns
-  transport and token handling, that flip is a change in one module. If
-  components call `fetch` and read tokens themselves, it is a rewrite.
-  Confining the boundary now is what keeps the hosting/auth-transport
-  decision safely deferred — deferring the boundary itself is what would
-  foreclose it.
-  - **Token handling lives inside that same module**: no component, route
-    guard, or page reads the token store directly; they consume a resolved
-    session object.
-  - **Concurrent-401 handling**: the backend's refresh-token store is
-    per-process while production runs 2–6 tasks, so single-use rotation is
-    not reliably enforced across instances. The frontend's API client
-    collapses concurrent 401s into one in-flight refresh, with all other
-    waiters retrying against its result, rather than letting several
-    parallel requests each trigger their own refresh and race.
-- **Error-envelope handling — one module, keyed on `error.code`.** The
-  backend's error responses share one wire shape (`{ code, message,
-  details? }`, catalogued as eleven stable codes in `api-documentation.md`).
-  Exactly one module in the API-client layer parses that envelope into a
-  discriminated union keyed on `error.code`; nothing above that module reads
-  a raw HTTP status or an unparsed response body. That module also defines a
-  fallback for a response that is not envelope-shaped at all (a raw 500 on a
-  missing body, or a 502/504 from infrastructure with no envelope), and
-  treats an unrecognised future code as a defined default rather than a
-  crash. This is a deliberate departure from the workspace's only existing
-  frontend-calling-backend code (`BaseLayout.astro`'s lead-capture form
-  handler), which collapses every failure to one generic message — a
-  reasonable, explicitly-scoped choice for a marketing lead form, and the
-  wrong default to carry into an app where `410 LINK_INVALID` is the Guest
-  app's central navigational state and `402 PAYMENT_FAILED` needs to route
-  to billing recovery rather than a toast.
-- **Untrusted server content never reaches a raw-HTML sink.** Two server-
-  supplied values are attacker-influenceable and will be rendered by this
-  frontend: LLM chat replies (the guest's own message round-trips through a
-  model) and `locality.visualStyling` (an unschematised `Record<string,
-  unknown> | null` the guest UI themes from, per `api-documentation.md`).
-  Both are handled the same way as the API and error-envelope boundaries
-  above — one module owns them:
-  - a blocking lint rule bans raw-HTML injection APIs (`dangerouslySetInnerHTML`
-    or the chosen framework's equivalent), with a documented per-use exception
-    requiring a named sanitizer;
-  - `visualStyling` is parsed into typed design tokens with defaults by one
-    module before any component reads it; no component reads the raw blob or
-    spreads it into a style object.
-- **Server-supplied user-facing copy**: where the backend returns a canned
-  message alongside empty-state data (e.g. `emptyMessage` on empty locality
-  content), the server-supplied string renders as-is; components do not
-  carry a competing hardcoded empty string for the same case.
-- **`PATCH /v1/subscriptions`'s `action` value is a typed union at the
-  API-client boundary, never a bare string** — the endpoint's final `else`
-  branch cancels the subscription on anything unrecognised, so a typo or a
-  speculative retry of an ambiguous failure is a silent, billing-affecting
-  action if the client sends an unvalidated value.
-- **Naming for multi-word directories**: pick kebab-case (or the chosen
-  language's idiomatic default) and apply it consistently. The backend's own
-  two unseparated compound names (`guestaccess`, `chatmodule`) are a
-  self-flagged wart, not a pattern to inherit at greater volume.
-- **Traceability comments**: non-obvious decisions cite the artifact that
-  motivated them (a business rule ID, an NFR, an acceptance criterion), as
-  the backend does throughout. Costs nothing, carries forward unchanged.
-- **Marker hygiene**: `TODO`/`FIXME`/`HACK`/type-suppression comments are
-  used only with an explicit rationale, per the org construction guardrail —
-  matching the backend's discipline (zero unmarked markers across its
-  source) rather than the marketing site's three unmarked `TODO`s.
-- **Layer boundaries, state management, and file organization beyond the API
-  boundary above**: genuinely new ground, dependent on the framework choice,
-  and correctly deferred to `domain-design`/`functional-design`.
-
+- **Formatter and linter**: both enforced as blocking PR checks in both repos.
+- **Type-aware linting**: the frontend is type-aware (`projectService: true`). **The backend is not** (`parserOptions.project: false`, `no-explicit-any` only `warn`), a named gap that this intent makes more important because it adds the backend's first untrusted-input parsers (PDF text and model output). Proposed first step: `no-unsafe-*` and `no-explicit-any: error` for the new import module, widening later.
+- **File naming (confirmed)**: a file is named after what it exports: PascalCase when the primary export is a component or class, camelCase otherwise. The directory carries the domain, the file carries the layer.
+- **Multi-word directories (confirmed, Q8)**: new folders use kebab-case. The six existing backend folders that run words together (`guestaccess`, `chatmodule`, `guestcontext`, `hostnote`, `leadcapture`, `ratelimit`) are left as they are; no new unseparated compound name is added. The frontend already follows kebab-case.
+- **API boundary (enforced, frontend)**: one module owns the backend. `fetch` is banned outside `src/api/` and `localStorage`/`sessionStorage` outside `src/session/` (two named file exceptions), by `no-restricted-globals`, pinned by `src/eslintConfig.test.ts`. Imports flow downward only. Token handling lives in that module; components consume a resolved session object. Concurrent 401s collapse into one in-flight refresh. An upload needs a `FormData`/binary branch inside `src/api/client.ts`, not a `fetch` call from the wizard; polling for read status belongs in the API client or a hook, not in components. The wizard's codes never reach browser storage and no storage exception is added for it.
+- **Error-envelope handling**: one module keyed on `error.code`, with a defined fallback for non-envelope responses and for unrecognised codes. New backend failures become `AppError` subclasses in `src/lib/errors.ts` with stable codes, and reach the frontend through the contract-delta chain (`docs/frontend-contract-delta.md`, `src/api/contract/errors.ts`, `PROVENANCE.md`). Raw AWS SDK errors never reach the global error handler.
+- **Untrusted content never reaches a raw-HTML sink**: a blocking lint rule bans raw-HTML injection APIs (`dangerouslySetInnerHTML`, `innerHTML`/`outerHTML` assignment) with a documented per-use exception requiring a named sanitizer. `visualStyling` is parsed into typed tokens by one module. Model-generated section text is rendered only through this same rule.
+- **Server-supplied user-facing copy** renders as-is; components carry no competing hardcoded string for the same case.
+- **`PATCH /v1/subscriptions` `action`** is a typed union at the API-client boundary, never a bare string.
+- **AI boundary (proposal, confirmed in direction by Q3)**: exactly one backend module calls Bedrock, as a port with a single adapter selected by config and a Null default, following the existing `ChatProvider` pattern, with the SDK client built once in `wiring.ts`. Exactly one module parses model output into typed, validated draft sections; the adapter returns `unknown`, never a cast type, and nothing else reads a raw response. Detection and removal of codes is a pure module that does not depend on the model's cooperation; a branded redacted-text type accepted by the port makes "redact before sending" a compile-time check. Whether ports sit in a top-level directory (as `src/chat/`) or inside the domain module (as `subscription/stripeAdapter.ts`) is a design choice to state once.
+- **Upload boundary**: size and type limits and in-memory handling live in one place. The limit (10 MB, one file per request) is a per-route `bodyLimit` and parser on the upload route only; Fastify's global 1 MB limit is not raised. Type is checked by magic bytes (`%PDF-`), not declared content type; page count, extracted-text length and wall-clock time are bounded; parsing runs off the request event loop. The PDF library is a security decision for design.
+- **State location (confirmed, Q9)**: the import draft and reading progress (`reading` / `ready` / `failed`) live in the database behind one repository module with an in-memory double, never in server memory, because production runs several tasks and a polling request can reach a different one than the request that started the read. The per-process `ratelimit/memoryStore.ts` is not a model for this.
+- **Fit with existing onboarding**: the import feeds the existing `onboarding/service.ts` `importFromPdf`, which writes sections as drafts and never publishes them, or replaces it explicitly; it does not open a second parallel path into the guide repository.
+- **Shared presentational pieces**: pieces reused by two screens move to a shared folder that holds no business rules (`src/places-ui/` is the example), leaving the first screen's tests unchanged beyond import paths.
+- **Retries on billed calls**: the retry count for a model call is explicit and counted against the spend cap, not inherited from the chat module's one-retry precedent unexamined.
+- **Traceability comments**: non-obvious decisions cite the artifact that motivated them.
+- **Marker hygiene**: `TODO`/`FIXME`/`HACK`/type-suppression comments only with an explicit rationale.
 ## Forbidden
 
 <!-- Team-specific forbidden patterns -->

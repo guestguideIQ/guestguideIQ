@@ -12573,3 +12573,336 @@
 **Context**: construction > build-and-test > build-and-test-summary.md
 
 ---
+
+## Human Turn
+**Timestamp**: 2026-10-12T01:29:10Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T01:30:20Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T02:23:59Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T03:52:02Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T03:52:42Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T03:54:06Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T03:59:06Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T04:45:16Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T04:50:21Z
+**Event**: SENSOR_FIRED
+**Fire id**: ac4d43e9
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/tests/unit/placeHoursText.test.ts
+
+---
+
+## Sensor Failed
+**Timestamp**: 2026-10-12T04:50:29Z
+**Event**: SENSOR_FAILED
+**Fire id**: ac4d43e9
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/tests/unit/placeHoursText.test.ts
+**Detail path**: aidlc/spaces/default/intents/260927-places-filters/.aidlc-sensors/build-and-test/type-check-ac4d43e9.md
+**Findings count**: 12
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T04:50:54Z
+**Event**: SENSOR_FIRED
+**Fire id**: c5262562
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/placeHoursText.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T04:50:58Z
+**Event**: SENSOR_PASSED
+**Fire id**: c5262562
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/placeHoursText.ts
+**Duration ms**: 3091
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T04:51:17Z
+**Event**: SENSOR_FIRED
+**Fire id**: 12492cfe
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/placeHoursText.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T04:51:20Z
+**Event**: SENSOR_PASSED
+**Fire id**: 12492cfe
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/placeHoursText.ts
+**Duration ms**: 3366
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T04:51:48Z
+**Event**: SENSOR_FIRED
+**Fire id**: 1371ab4c
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/backfillPlaceHours.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T04:51:51Z
+**Event**: SENSOR_PASSED
+**Fire id**: 1371ab4c
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/backfillPlaceHours.ts
+**Duration ms**: 3596
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T04:53:27Z
+**Event**: SENSOR_FIRED
+**Fire id**: c33d2582
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/placeHoursText.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T04:53:29Z
+**Event**: SENSOR_PASSED
+**Fire id**: c33d2582
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/prisma/placeHoursText.ts
+**Duration ms**: 2764
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T05:35:50Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T05:37:05Z
+**Event**: SENSOR_FIRED
+**Fire id**: e002db39
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/tests/bdd/imported-price.test.ts
+
+---
+
+## Sensor Failed
+**Timestamp**: 2026-10-12T05:37:09Z
+**Event**: SENSOR_FAILED
+**Fire id**: e002db39
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/tests/bdd/imported-price.test.ts
+**Detail path**: aidlc/spaces/default/intents/260927-places-filters/.aidlc-sensors/build-and-test/type-check-e002db39.md
+**Findings count**: 11
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T05:37:47Z
+**Event**: SENSOR_FIRED
+**Fire id**: 6578a718
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/poi/repository.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T05:37:51Z
+**Event**: SENSOR_PASSED
+**Fire id**: 6578a718
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/poi/repository.ts
+**Duration ms**: 4118
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T05:37:52Z
+**Event**: SENSOR_FIRED
+**Fire id**: b94cb35a
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/guide/service.ts
+
+---
+
+## Sensor Failed
+**Timestamp**: 2026-10-12T05:37:55Z
+**Event**: SENSOR_FAILED
+**Fire id**: b94cb35a
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/guide/service.ts
+**Detail path**: aidlc/spaces/default/intents/260927-places-filters/.aidlc-sensors/build-and-test/type-check-b94cb35a.md
+**Findings count**: 1
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T05:37:55Z
+**Event**: SENSOR_FIRED
+**Fire id**: c9a43845
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/guide/service.ts
+
+---
+
+## Sensor Failed
+**Timestamp**: 2026-10-12T05:37:58Z
+**Event**: SENSOR_FAILED
+**Fire id**: c9a43845
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/guide/service.ts
+**Detail path**: aidlc/spaces/default/intents/260927-places-filters/.aidlc-sensors/build-and-test/type-check-c9a43845.md
+**Findings count**: 1
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T05:37:58Z
+**Event**: SENSOR_FIRED
+**Fire id**: f525297f
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/guide/importedPrice.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T05:38:02Z
+**Event**: SENSOR_PASSED
+**Fire id**: f525297f
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/src/guide/importedPrice.ts
+**Duration ms**: 3349
+
+---
+
+## Sensor Fired
+**Timestamp**: 2026-10-12T05:38:18Z
+**Event**: SENSOR_FIRED
+**Fire id**: a85dbb7f
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/tests/unit/importedPrice.test.ts
+
+---
+
+## Sensor Passed
+**Timestamp**: 2026-10-12T05:38:22Z
+**Event**: SENSOR_PASSED
+**Fire id**: a85dbb7f
+**Sensor ID**: type-check
+**Stage slug**: build-and-test
+**Output path**: guestguideiq-app/tests/unit/importedPrice.test.ts
+**Duration ms**: 3836
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T05:44:47Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-12T06:16:48Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-14T02:51:51Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-14T03:01:42Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---
+
+## Human Turn
+**Timestamp**: 2026-10-14T03:23:23Z
+**Event**: HUMAN_TURN
+**Session**: 07200ed6-b625-41b5-9e2b-ee10229e0ceb
+
+---

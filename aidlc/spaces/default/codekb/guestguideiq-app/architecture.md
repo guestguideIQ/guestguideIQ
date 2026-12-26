@@ -1,7 +1,8 @@
 # Architecture — `guestguideiq-app`
 
-**Derived from** two passes:
-- The **focused scan of 2026-09-30** at `ce69629` (intent `260927-places-filters`). It deeply analyzed `prisma/schema.prisma`, `src/poi/`, `src/guide/`, `src/guestcontext/`, `src/destination/`, `src/locality/` and `src/guestaccess/`.
+**Derived from** three passes:
+- The **focused scan of 2026-10-17** at `80ca393` (intent `261014-guide-import-wizard`). It deeply analyzed `src/onboarding/`, `src/guide/`, `src/property/`, `src/chat/`, `src/jobs/`, `src/lib/logger.ts`, `src/lib/errors.ts`, `src/lib/otel.ts`, `src/app.ts`, `src/config.ts`, `src/wiring.ts`, `prisma/schema.prisma` (the property, onboarding, guide-content, guide-section and media models), `package.json`, `infra/lib/` and `.github/workflows/ci.yml`. Sections marked "(verified at `80ca393`)" come from it.
+- The **focused scan of 2026-09-30** at `ce69629` (intent `260927-places-filters`). It deeply analyzed `prisma/schema.prisma`, `src/poi/`, `src/guide/`, `src/guestcontext/`, `src/destination/`, `src/locality/` and `src/guestaccess/`. Its places sections are preserved but were **not re-verified at `80ca393`**.
 - The **prior full scan** at `76d190d` (2026-09-07), preserved for everything else.
 
 Sections that rest on the prior scan are marked *(carried forward from `76d190d`, not re-verified)*. Component responsibilities are in `component-inventory.md`, and wire contracts are in `api-documentation.md`.
@@ -15,7 +16,9 @@ The system is two independently deployed TypeScript/Fastify HTTP services over o
 - **u1 `backend-api`** (the repo root) owns the data and hosts every domain module. At `76d190d` it ran two Fastify instances in one process: a public listener (`PORT`, default 3000) and an internal listener bound to `127.0.0.1` (`INTERNAL_PORT`, default 3001).
 - **u2 `admin-api`** (`admin-api/`) owns no data and delegates into u1's internal API over HTTP. At `ce69629` the developer confirmed at directory level that its `poi/routes.ts` does not write coordinates, hours or price.
 
-**The module list has grown since the prior scan.** A directory listing of `src/` at `ce69629` shows `destination/`, `guestcontext/`, `hostnote/`, `property/` and `jobs/` alongside the ten modules the prior store described. Of the new modules, this store describes only `destination` and `guestcontext`, which were analyzed deeply. `hostnote/`, `property/` and `jobs/` were observed but not analyzed.
+**The module list has grown since the prior scan.** A directory listing of `src/` shows `destination/`, `guestcontext/`, `hostnote/`, `property/` and `jobs/` alongside the ten modules the prior store described. `destination` and `guestcontext` were analyzed at `ce69629`; `property` and `jobs` were analyzed at `80ca393`. Only `hostnote/` remains observed but not analyzed.
+
+**Two listeners, confirmed at `80ca393`.** `src/app.ts` builds the public Fastify instance; the internal listener lives in `src/internalApp.ts` (not re-read). `src/server.ts` binds both (skimmed).
 
 ## Architectural Style
 
@@ -28,7 +31,95 @@ The style is a **modular monolith with a satellite ops service, built as ports a
 
 `destination/` has **no `routes.ts`**. It is a service consumed by other modules, not an HTTP surface.
 
-## Places and Curation Architecture (verified at `ce69629`)
+## Guide Content, Onboarding and the Import Seams (verified at `80ca393`)
+
+This is the area intent `261014-guide-import-wizard` changes. The import wizard needs four things the backend does not have: file ingestion, an AI reader, background processing and a draft store. Each has a seam to build from, shown in the diagram with the gap it leaves.
+
+```mermaid
+graph TD
+  OR["onboarding routes - /v1/properties/:propertyId/onboarding/*"]
+  OS["onboarding service - step machine, importFromPdf"]
+  PR["onboarding propertyRoutes - GET and PATCH /v1/properties/:propertyId"]
+  PD["propertyDetails - parsePropertyDetails, assertPairedFields"]
+  GR["guide routes - /v1/guides/:propertyId"]
+  GS["guide service - updateSections, getForGuest"]
+  GRP["guide repository - setSections replaces the whole array"]
+  PRP["property - create, billing, ownership lookup"]
+  CH["chat port - ChatProvider, NullChatProvider only"]
+  RT["app-runtime - app.ts, config.ts, wiring.ts, logger, errors"]
+  JOB["jobs - expireEvents, hourly Fargate RunTask"]
+  GC[("GuideContent.sections JSON - live, marked deprecated")]
+  GSEC[("GuideSection table - no reader or writer in src")]
+  PCOL[("Property columns - wifiNetwork, clear-text wifiPassword")]
+  OP[("OnboardingProgress - currentStep enum")]
+
+  OR --> OS
+  OS --> OP
+  OS --> GRP
+  PR --> OS
+  OS --> PD
+  OS --> PCOL
+  GR --> GS
+  GS --> GRP
+  GRP --> GC
+  GSEC -.->|"no code path"| GRP
+  PRP --> PCOL
+  RT --> OR
+  RT --> GR
+  RT --> PRP
+  RT -.->|"resolveChatProvider throws unless null"| CH
+  JOB -.->|"separate process, reuses migrate image"| GC
+```
+
+*Text fallback*:
+- `onboarding` routes call the onboarding service. The service moves `OnboardingProgress.currentStep` forward and, on the "PDF" step, writes client-supplied sections through the guide repository.
+- `propertyRoutes` (inside `src/onboarding/`) read and patch property details through the same onboarding service, which validates with `parsePropertyDetails` and `assertPairedFields`.
+- `guide` routes call the guide service, which writes through the same `setSections`. Both writers land in `GuideContent.sections`.
+- The `GuideSection` table exists but no code path reaches it.
+- `property` creates properties, toggles billing and supplies the ownership lookup (`PropertyOwnershipLookup`, `assertOwnership`) behind the `requireOwnership` guard in `src/auth/middleware.ts` that every property-scoped route uses.
+- `app-runtime` composes everything. Its `resolveChatProvider` throws for any provider other than `"null"`.
+- `jobs` is a separate process (`expireEvents.ts`), not part of the API. It does not touch guide content; the dotted line only marks it as the one background mechanism there is.
+
+### The two section stores
+
+| Store | Created by | Read by | Written by | Status |
+|---|---|---|---|---|
+| `GuideContent.sections` (`Json`, default `[]`) | The initial schema | Owner view (`toOwnerView`), guest read (`getForGuest`, `src/guide/service.ts:395`) | `GuideRepository.setSections` (`src/guide/repository.ts:51-57`), from `PATCH /v1/guides/:propertyId` and from `importFromPdf`; the seeds | **Live.** Marked "DEPRECATED [v2]: replaced by GuideSection. Dual-write until readers move." (`prisma/schema.prisma:330`) |
+| `GuideSection` rows (`slug`, `title` VarChar 200, `body` Text, `category`, `position`, `isPublished`, `media`) | `20260921000000_schema_v2_amended` | **Nothing** | **Nothing** | **Unused.** The "dual-write" in the deprecation comment is not implemented. |
+
+A name collision adds to the confusion: `src/guide/repository.ts:6` exports a TypeScript type called `GuideSection` that is the `{ title, body }` JSON element, not the Prisma model.
+
+**Sections have one copy, not a draft and a published copy.** `publishStatus` is a flag on `GuideContent`; `setSections` does not touch it (`src/guide/repository.ts:51-57`). The "imported content is written as draft" rule (BR3.5, `src/onboarding/service.ts:127-129`) holds only because onboarding runs before the first publish. Writing imported sections into an **already-published** guide through either writer would change what guests see at once. An import for an existing host therefore needs its own draft store, not `setSections`.
+
+### Onboarding step machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> property_basics
+  property_basics --> content_source: POST property-basics
+  content_source --> content_review: POST content-source/scratch
+  content_source --> content_review: POST content-source/pdf, success or failure
+  content_review --> confirm: POST content-review/confirm
+  confirm --> completed: POST finish
+  completed --> [*]
+```
+
+*Text fallback*: the steps are `property_basics`, `content_source`, `content_review` and `confirm`, then completion. Each handler calls `assertStep` and returns `409 CONFLICT` when the property is at any other step (`src/onboarding/service.ts:76-80`). The "PDF" step advances whether `succeeded` is true or false; on failure the guide keeps empty sections and the host falls back to manual entry (BR3.4). There is no way back to `content_source`, so the import route is unreachable for a property that has finished onboarding. `OnboardingStep` is a Postgres enum (`prisma/schema.prisma:287-292`); adding a step needs a migration.
+
+### AI, ingestion and background seams
+
+- **AI.** `ChatProvider.reply(message, GroundingContext)` (`src/chat/provider.ts`) is chat-shaped, not extraction-shaped. Its only implementation, `NullChatProvider`, throws `ChatProviderNotConfiguredError`. `resolveChatProvider` (`src/wiring.ts:61-67`) throws at startup for any `CHAT_PROVIDER` other than `"null"`. There is no `@aws-sdk/*` dependency, so no Bedrock runtime client.
+- **Ingestion.** `Fastify({ logger: … })` at `src/app.ts:122` sets no `bodyLimit`, so the 1 MiB default applies to every route. No `@fastify/multipart` and no PDF library are installed. A 10 MB upload needs a multipart or raw-body route with a raised limit scoped to that route only.
+- **Background work.** The API has no queue, worker or job table. The only background mechanism is `src/jobs/expireEvents.ts`, a standalone script that an EventBridge rule runs hourly as a Fargate `RunTask`, reusing the migration task definition (`infra/lib/backend-api-stack.ts:643-668`). In-process background work in the API would run on one of 2 to 6 tasks and can be killed by a deploy (`minHealthyPercent` 100 in production, circuit breaker with rollback, `:392-397`) or a scale-in (`:411`). Import status and any draft must therefore live in Postgres to survive that.
+- **Request time.** The public ALB sets only `routing.http.drop_invalid_header_fields.enabled` (`:406`), so the default 60-second idle timeout applies. A synchronous AI read of a long document can exceed it.
+
+### Logging and error exposure
+
+- `LOG_REDACT_PATHS` (`src/lib/logger.ts:13-24`) covers `password`, `passwordHash`, `*.password`, `*.passwordHash`, authorization headers, `stayToken`, `*.stayToken` and `token`. It does **not** cover `wifiPassword`, `*.wifiPassword`, `sections`, `body` or any imported text. Pino's `*.password` matches one level of nesting only, so `property.wifi.password` would not match either.
+- Fastify does not log request bodies by default. The error handler does log whole error objects: `request.log.warn({ err }, 'Client error')` and `request.log.error({ err }, 'Unhandled error')` (`src/app.ts:280, 293`). An error whose message embeds input values, as Prisma validation errors do, would put that text in CloudWatch, where the log group keeps it for one month (`infra/lib/backend-api-stack.ts:300`).
+- `src/chatmodule/service.ts:189` (skimmed) returns `lastError.message` to the client in the `504` `details`. Copying that pattern to an AI reader would send provider error text, which can quote the input, to the browser.
+
+## Places and Curation Architecture (verified at `ce69629`; not re-verified at `80ca393`)
 
 This is the area intent `260927-places-filters` changes. Four modules share it.
 
@@ -119,19 +210,115 @@ erDiagram
   - `20260926000000_poi_categories_and_category_media`
 - The prior scan found two per-process in-memory stores: refresh tokens and rate-limit buckets. That finding is carried forward but was not re-verified.
 
-## Deployment Topology *(carried forward from `76d190d`, not re-verified)*
+## Deployment Topology (verified at `80ca393` for `infra/lib/` and `ci.yml`)
 
-- A multi-stage Dockerfile with `node:20-slim`, a non-root user and `runtime` and `migrate` targets.
-- The u1 CDK app has `dev`, `staging` and `production` stacks: ECS Fargate behind an ALB, RDS PostgreSQL 16, Secrets Manager and CloudWatch.
-- The u2 CDK app deploys its own Fargate service behind a WAF allowlist.
-- The HEAD commit subject at `ce69629` ("Migrate on the exact image that ships, and check it") suggests the migration path has changed since. That was not analyzed.
-- A second workflow, `.github/workflows/load-locality-content.yml`, was observed by name. It is a manual OIDC-authenticated ECS task that runs `prisma/seedLocalityContent.ts`, and it is the production content loader.
+`infra/lib/backend-api-stack.ts` defines the `GuestGuideIQ-BackendApi-<env>` stack. The region defaults to `us-east-1` (`infra/bin/backend-api.ts`, skimmed).
+
+| Concern | What the stack does | Evidence |
+|---|---|---|
+| Network | A VPC with public subnets and `PRIVATE_WITH_EGRESS` private subnets behind one NAT gateway. A comment weighs VPC endpoints against NAT cost and leaves them out. No `bedrock-runtime` endpoint exists, so AI traffic would go through NAT. | `:183-195, 265` |
+| Database | RDS PostgreSQL 16, `backupRetention` 30 days | `:287` |
+| Logs | `BackendApiLogGroup`, retention one month | `:300` |
+| Public service | ECS Fargate behind a public ALB; circuit breaker with rollback; `minHealthyPercent` 100 in production and 50 elsewhere; autoscaling 2 to 6 tasks | `:392-411` |
+| ALB attributes | Only `drop_invalid_header_fields`; the idle timeout stays at the 60-second default | `:406` |
+| Admin service | The u2 `admin-api` runs as a sidecar container in the public service's task, reached through its own admin ALB, which has a WAF (`KnownBadInputs` plus an IP allowlist). **The public ALB has no WAF.** | `:425-576` |
+| IAM | The task role gets Secrets Manager injections only. There is no `bedrock:InvokeModel` grant and no other added policy statement. | stack-wide grep |
+| Migrations | A separate `migrate` image target and task definition, run by `deploy-production` | Dockerfile targets; `ci.yml` |
+| Scheduled job | An EventBridge rule runs `expireEvents` hourly as a Fargate `RunTask` on the migration task definition | `:643-668` |
+
+The multi-stage Dockerfile (`node:20-slim`, a non-root user, `runtime` and `migrate` targets) is carried forward from `76d190d`; only its targets were re-confirmed through `infra/lib/`.
+
+**CI and deploy gating (verified at `80ca393`).** `.github/workflows/ci.yml` runs on every pull request (no branch filter) and on push to `main`:
+- Job `backend-api`, all blocking: lint, Prettier check, typecheck, build, `prisma migrate deploy` against a real Postgres, a seed smoke test run twice, tests with the coverage gate, `npm audit --audit-level=high`, gitleaks, Semgrep, CDK synth and Checkov.
+- Job `admin-api`: a parallel set of gates.
+- `deploy-staging` and `integration-test-staging` **skip** behind a `STAGING_ENABLED` switch; no staging environment exists.
+- `deploy-production` runs only on a manual `workflow_dispatch` against the default branch. Its `environment: production` is a **label that scopes the OIDC subject, not a reviewer gate**: environment protection is unavailable on the repository's GitHub plan. The manual dispatch is the human checkpoint. This corrects the prior store's "gated on a required reviewer".
+- `smoke-test-production` runs `scripts/smoke-test.mjs` against `https://api.guestguideiq.com`.
+- A second workflow, `.github/workflows/load-locality-content.yml`, was observed by name only. Per the `ce69629` scan it is a manual OIDC-authenticated ECS task that runs `prisma/seedLocalityContent.ts`.
 
 ---
 
 ## Interaction Diagrams
 
-T2, T6, T7 and T8 were verified at `ce69629`. T1, T3, T4 and T5 are carried forward from `76d190d` and were not re-verified.
+T9, T10 and T11 were verified at `80ca393`. T2, T6, T7 and T8 were verified at `ce69629` and not re-verified since. T1, T3, T4 and T5 are carried forward from `76d190d`; T1 carries a correction from `80ca393`.
+
+### T9: Host imports a guide during onboarding, as built today (verified at `80ca393`)
+
+```mermaid
+sequenceDiagram
+  participant OFE as Owner frontend
+  participant API as u1 public app
+  participant ONB as onboarding service
+  participant GR as guide repository
+  participant DB as PostgreSQL
+
+  Note over OFE: the client extracts sections itself, no file is sent
+  OFE->>API: POST /v1/properties/:propertyId/onboarding/content-source/pdf with JSON succeeded and sections
+  Note over API: body limit 1 MiB, authenticate then requireOwnership
+  API->>ONB: importFromPdf
+  ONB->>DB: read OnboardingProgress
+  alt currentStep is not content_source
+    ONB-->>OFE: 409 CONFLICT
+  else at content_source
+    ONB->>GR: ensureExists
+    opt succeeded is true
+      ONB->>GR: setSections with client sections, no per-section validation
+      GR->>DB: replace GuideContent.sections JSON
+    end
+    ONB->>DB: advance to content_review
+    ONB-->>OFE: 200 onboarding status
+  end
+```
+
+*Text fallback*:
+1. The client sends JSON, not a file. The 1 MiB body limit applies.
+2. Ownership is checked from the path parameter.
+3. Any step other than `content_source` returns `409`.
+4. On success the client's sections replace the whole JSON array, with no check on title or body type, length or count. On failure nothing is written.
+5. Both outcomes advance the step to `content_review`.
+
+### T10: Hourly event-expiry sweep, the only background job (verified at `80ca393`)
+
+```mermaid
+sequenceDiagram
+  participant EB as EventBridge rule, hourly
+  participant ECS as ECS RunTask
+  participant JOB as expireEvents.ts
+  participant DB as PostgreSQL
+
+  EB->>ECS: run the migration task definition with command node dist/jobs/expireEvents.js, 2 retries
+  ECS->>JOB: start a one-off Fargate task in a private subnet
+  JOB->>DB: flip expiryStatus on events whose last day has ended, BR6.2
+  JOB-->>ECS: exit
+```
+
+*Text fallback*: the sweep is a scheduled one-off container, not a worker. It reuses the `migrate` image, which carries `dist/`. Nothing in the API enqueues work for it, and `src/jobs/**` is excluded from the coverage gate.
+
+### T11: Host edits property details, including Wi-Fi (verified at `80ca393`)
+
+```mermaid
+sequenceDiagram
+  participant OFE as Owner frontend
+  participant API as u1 public app
+  participant ONB as onboarding service
+  participant DB as PostgreSQL
+  participant GFE as Guest frontend
+
+  OFE->>API: PATCH /v1/properties/:propertyId with name and detail fields
+  API->>ONB: parsePropertyDetails, absent means leave, null means clear
+  ONB->>DB: read current row
+  ONB->>ONB: assertPairedFields against the row after the patch
+  alt invalid field or broken pair
+    ONB-->>OFE: 400 VALIDATION_ERROR
+  else valid
+    ONB->>DB: update Property columns, wifiPassword in clear text
+    ONB-->>OFE: 200 property details
+  end
+  GFE->>API: GET /v1/stays/:token
+  API-->>GFE: property.wifi with network and password
+```
+
+*Text fallback*: details are validated per field, then the paired rules (for example `latitude` with `longitude`) are checked against the row as it will be after the patch, with matching database CHECKs behind them. The Wi-Fi password is stored in clear text and is returned to every stay-link holder by design. It is not covered by log redaction.
 
 ### T2: Guest opens a stay link and reads the Places tab (verified at `ce69629`)
 
@@ -274,7 +461,9 @@ sequenceDiagram
   G-->>FE: 200 publishStatus published
 ```
 
-*Text fallback*: at `76d190d`, signup resolved the tenant from `Host`. The owner then walked the ordered onboarding steps, replaced the guide sections wholesale and published. Later changes were not re-verified; in particular, multi-property accounts and property details may have altered this flow.
+*Text fallback*: at `76d190d`, signup resolved the tenant from `Host`. The owner then walked the ordered onboarding steps, replaced the guide sections wholesale and published.
+
+**Correction from `80ca393`.** Onboarding is now per property, under `/v1/properties/:propertyId/onboarding/*` (T9 and the step machine above), not `/v1/onboarding/*`. Properties beyond the first are created with `POST /v1/properties` (`src/property/routes.ts:49-50`). The signup half of T1 was not re-verified.
 
 ### T3: Guest chat, T4: Ops creates a POI, T5: Token refresh *(carried forward from `76d190d`, not re-verified)*
 
@@ -319,7 +508,9 @@ sequenceDiagram
    - Requirements must define the "unknown" state for each filter and decide whether a producer is in scope: ingest, geocoding or host entry.
 3. **Host-header tenancy** *(carried forward from `76d190d`, not re-verified)*. Signup and the guest guard resolve the tenant from `Host`. The prior scan found a shared API origin could not serve several locality brands (BR9.2), and named a same-origin proxy as the leading fix. The developer skimmed `src/locality/tenantHost.ts` inside an analyzed path, but did not report on whether this constraint has changed.
 4. **CORS and credentials** *(carried forward from `76d190d`, not re-verified)*. At `76d190d` production allowed only the marketing origin and `credentials` was off. The team's affirmed backend follow-up required fixing this before frontend construction, and it may since have landed.
-5. **No map key or CSP in the backend** (skimmed at `ce69629`). `src/config.ts` has only Google OAuth keys, and `src/app.ts` sets no CSP. A Google Maps key and its CSP belong to the frontend host. Map rendering must keep the per-place `attribution` that OSM-sourced rows carry, which `GuestPOIView` already exposes.
+5. **The guide import has no backend support yet** (verified at `80ca393`). File upload, AI reading, background processing, a draft store, section merge and a Bedrock IAM grant are all absent. See § Guide Content, Onboarding and the Import Seams. The guide-import intent's backend work is therefore larger than a route change; recorded practice asks for the running total of backend follow-ups, and this adds a new block of it.
+6. **Spend and abuse controls cannot reuse the rate limiter** (skimmed at `80ca393`). `InMemoryRateLimitStore` (`src/ratelimit/memoryStore.ts`) keeps buckets per process while production runs 2 to 6 tasks. `keyByClientIp` uses `request.ip`, and `src/app.ts` does not set `trustProxy`, so behind the ALB every client shares the load balancer's address. A per-host monthly import cap needs a counter in Postgres.
+7. **No map key or CSP in the backend** (skimmed at `ce69629`). `src/config.ts` has only Google OAuth keys, and `src/app.ts` sets no CSP. A Google Maps key and its CSP belong to the frontend host. Map rendering must keep the per-place `attribution` that OSM-sourced rows carry, which `GuestPOIView` already exposes.
 
 ## Key Design Decisions Worth Preserving
 
@@ -337,4 +528,8 @@ sequenceDiagram
 - **Resolve and expose a single zone for a stay.** The guest payload should carry it, or the server should compute `openNow` and `openOn(date)`, so hours logic is written once.
 - **Add a production write path for coordinates, hours and price:** CSV ingest already supports coordinates, then geocoding with visible quality, then host entry.
 - **Fix `browseByLocality`,** whose filter disagrees with its interface comment (TD-26).
+- **Settle the section store** (TD-28): either implement the promised dual-write to `GuideSection` and move readers, or drop the table. The import should not be the first writer of a store nothing reads.
+- **Add a separate draft store for imports,** cascading from `Property`, so imported content never reaches guests through the single-copy sections column.
+- **Extend `LOG_REDACT_PATHS`** to `wifiPassword`, `*.wifiPassword`, `*.*.password` and the import text fields, and stop logging raw error objects on paths that handle imported text (TD-31).
+- **Set `trustProxy`** for the ALB hop so per-IP limits mean per client (TD-34).
 - **Carried forward and not re-verified:** a shared Redis for tokens and rate limits, and Fastify JSON schemas on public routes.

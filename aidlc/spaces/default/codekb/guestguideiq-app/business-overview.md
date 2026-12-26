@@ -2,9 +2,10 @@
 
 **Repo**: `guestguideiq-app`, the sibling of `aidlc/` at the workspace root.
 
-**Derived from** two passes:
-- The **focused scan of 2026-09-30** at `ce69629` (intent `260927-places-filters`). It covered places, curation, the guest stay payload and the data model.
-- The **prior full scan of 2026-09-07** at `76d190d` (intent `260907-frontend-app`), preserved where the focused scan did not reach.
+**Derived from** three passes:
+- The **focused scan of 2026-10-17** at `80ca393` (intent `261014-guide-import-wizard`). It covered onboarding, guide storage, property details and creation, the chat provider seam, logging and errors, config and wiring, the scheduled job, the CDK stack and the CI workflow. Sections marked "(verified at `80ca393`)" come from it.
+- The **focused scan of 2026-09-30** at `ce69629` (intent `260927-places-filters`). It covered places, curation, the guest stay payload and the data model. Its sections are preserved but were **not re-verified at `80ca393`**.
+- The **prior full scan of 2026-09-07** at `76d190d` (intent `260907-frontend-app`), preserved where neither focused scan reached.
 
 Sections marked *(carried forward from `76d190d`, not re-verified)* may be out of date. See `reverse-engineering-timestamp.md` for the exact split.
 
@@ -37,7 +38,7 @@ The system is **multi-tenant by locality brand**. A locality brand is a geograph
 ## Key Functionality
 
 1. **Account creation and authentication** *(carried forward, not re-verified)*.
-2. **Onboarding** *(carried forward, not re-verified)*. The developer skimmed `src/onboarding/propertyDetails.ts`, which now also sets property details. These include the property's `latitude`/`longitude`, which must be set or cleared together.
+2. **Onboarding** (verified at `80ca393`). Onboarding is **per property**, a strict four-step machine under `/v1/properties/:propertyId/onboarding/*`: property basics, then a content source (start from scratch, or a "PDF" import that today accepts only already-extracted sections), then content review, then confirm and finish. Property details (arrival facts, Wi-Fi, house rules, host contact, the paired `latitude`/`longitude`) are read and edited through `GET` and `PATCH /v1/properties/:propertyId`. See § Guide Content and Onboarding Import below.
 3. **Property guide authoring.** The guide holds written sections plus the host's **place picks**. A pick dual-writes a `PropertyListing` row with stance `featured`.
 4. **Place curation (host).**
    - The host browses the locality catalogue (`GET /v1/pois?propertyId=`).
@@ -54,7 +55,26 @@ The system is **multi-tenant by locality brand**. A locality brand is a geograph
    The guest can send up/down/saved feedback on a place.
 7. **Subscription, lead capture, chat and the ops back office** *(carried forward, not re-verified)*.
 
-## The Places Domain (primary focus of intent `260927-places-filters`)
+## Guide Content and Onboarding Import (primary focus of intent `261014-guide-import-wizard`, verified at `80ca393`)
+
+The intent wants a host to import an existing house guide (a PDF of up to about 10 MB, or pasted listing text) and have it read into guide sections and property details, with codes kept out of any draft. The backend today has **a seam for each moving part, but none of the moving parts**:
+
+| What the import needs | What exists at `80ca393` | Evidence |
+|---|---|---|
+| Accept a file upload | **Nothing.** The "PDF" route takes JSON `{ succeeded, sections? }` that a client has already extracted. There is no multipart plugin, no PDF library, and the default Fastify body limit of 1 MiB applies. | `src/onboarding/routes.ts:61-70`, `src/app.ts:122`, `package.json` |
+| Read the content with AI | **Nothing live.** The only AI abstraction is the chat-shaped `ChatProvider.reply(message, GroundingContext)`, and its only implementation, `NullChatProvider`, always throws. Any `CHAT_PROVIDER` other than `"null"` fails at startup. There is no AWS SDK dependency. | `src/chat/provider.ts`, `src/wiring.ts:61-67` |
+| Do the reading in the background | **Nothing in the API.** The only job is an hourly scheduled script (`src/jobs/expireEvents.ts`) run by EventBridge as a Fargate task. There is no queue, no worker and no job table. | `infra/lib/backend-api-stack.ts:643-668` |
+| Hold a draft the host reviews and resumes | **Nothing.** No draft or import table exists. | `prisma/schema.prisma` |
+| Store the guide sections | `GuideContent.sections`, a JSON array that every reader uses, marked deprecated. A `GuideSection` table also exists but **no code reads or writes it**. | `prisma/schema.prisma:327-330, 1250-1268`; `src/guide/repository.ts:51` |
+| Store property details | Columns on `Property`, validated by `parsePropertyDetails`, including Wi-Fi network and a **clear-text** `wifiPassword` that guests see by design. Door and alarm codes have **no column**. | `prisma/schema.prisma:146, 187`; `src/onboarding/propertyDetails.ts` |
+
+**Business consequences:**
+- Writing imported sections only to `GuideSection` would make them invisible to hosts and guests. Writing to `GuideContent.sections` keeps them visible but deepens the deprecated store. This is a design decision the import must make explicitly.
+- Both existing section writers **replace the whole list**. "Importing over existing content" therefore needs an explicit merge-or-replace rule; nothing merges today.
+- The onboarding import route returns `409 CONFLICT` once a property has moved past the content-source step. An existing host re-importing a guide cannot use it as it stands.
+- A Wi-Fi password the host chooses to keep has an obvious home (`Property.wifiPassword`), but that home is guest-visible and is not covered by log redaction. Door and alarm codes have nowhere to go.
+
+## The Places Domain (primary focus of intent `260927-places-filters`; verified at `ce69629`, not re-verified at `80ca393`)
 
 Guests should be able to filter and sort the host's places by category, distance, "open now", price and host picks, and see them on a map. The schema **models every one of those attributes**. The API and the production data **do not yet deliver them**:
 
@@ -83,6 +103,9 @@ Guests should be able to filter and sort the host's places by category, distance
   - A missing check-in time means "say nothing".
   These rules are stated in the type comments of `GuestPOIView`, `GuestHours` and the stay handler.
 - **Stay expiry and "today"** are resolved in the locality's timezone, then the property's, then UTC (`src/guestaccess/repository.ts:130`).
+- **Onboarding order** (verified at `80ca393`): `property_basics`, then `content_source`, then `content_review`, then `confirm`, then completed. Each step refuses with `409 CONFLICT` out of order (`assertStep`, `src/onboarding/service.ts:76`). `OnboardingStep` is a Postgres enum, so a new step needs a migration.
+- **Wi-Fi details are guest-facing by design** (verified at `80ca393`). `Property.wifiPassword` is stored in clear text (`VarChar(120)`) and returned to stay-link holders. Paired fields must be set or cleared together, with matching database CHECKs (`assertPairedFields`, `src/onboarding/propertyDetails.ts`).
+- **Deleting a property cascades** to `GuideContent`, `GuideSection` and `OnboardingProgress` (verified at `80ca393`).
 - **BR9.2**: one domain maps to at most one locality brand *(carried forward)*.
 - Username uniqueness is case-insensitive. Login failures are indistinguishable, and a password-reset request always returns `202` *(carried forward, not re-verified)*.
 
@@ -94,7 +117,10 @@ Guests should be able to filter and sort the host's places by category, distance
 | Guest resolving favourited places | **Now operational.** The guest payload carries full `GuestPlace` objects. This supersedes the prior scan's "not resolvable". |
 | Place distance, "nearby" search | **Implemented but unrouted.** `POIService.nearby` and `nearProperty` are tested, but no route calls them. |
 | Place coordinates, hours and price in production | **Schema only.** No product write path exists; only dev seed data populates them. |
-| Itinerary chat | Non-functional at `76d190d` *(carried forward, not re-verified)* |
+| Itinerary chat | **Still non-functional** at `80ca393`: `NullChatProvider` is the only implementation, and `resolveChatProvider` refuses any other value (`src/wiring.ts:61-67`). |
+| Guide import from a PDF | **Stub contract.** The route exists but takes pre-extracted sections, with no per-section validation (verified at `80ca393`). |
+| AI reading of any document | **Absent.** No provider, no SDK, no IAM grant (verified at `80ca393`). |
+| Background processing inside the API | **Absent.** Only the hourly event-expiry sweep exists (verified at `80ca393`). |
 | Password-reset delivery | Non-functional at `76d190d` *(carried forward, not re-verified)* |
 | Reading subscription state | Absent at `76d190d` *(carried forward, not re-verified)* |
 

@@ -1,8 +1,9 @@
 # Dependencies — `guestguideiq-app`
 
-**Derived from** two passes:
-- The **focused scan of 2026-09-30** at `ce69629`, for the internal module relationships inside the analyzed area.
-- The **prior full scan** at `76d190d`, for packages, external systems and hygiene. That material is marked *(carried forward, not re-verified)*.
+**Derived from** three passes:
+- The **focused scan of 2026-10-17** at `80ca393`, for `package.json`, the guide-import module relationships, and the AWS dependencies declared in `infra/lib/`.
+- The **focused scan of 2026-09-30** at `ce69629`, for the internal module relationships inside the places area (not re-verified at `80ca393`).
+- The **prior full scan** at `76d190d`, for the rest. That material is marked *(carried forward, not re-verified)*.
 
 Versions are in `technology-stack.md`.
 
@@ -18,7 +19,23 @@ Versions are in `technology-stack.md`.
 
 The developer confirmed at `ce69629` that the root package does not import `admin-api`.
 
-## Internal Module Dependencies in the Places Area (verified at `ce69629`)
+## Internal Module Dependencies in the Guide-Import Area (verified at `80ca393`)
+
+| From | To | Why |
+|---|---|---|
+| `onboarding` service | `guide` repository port | `ensureExists` and `setSections` on the "PDF" step (`src/onboarding/service.ts:4, 126-129`) |
+| `onboarding` service | `onboarding/propertyDetails.ts` | `parsePropertyDetails`, `assertPairedFields` |
+| `onboarding` routes and `propertyRoutes` | `auth/middleware` | `authenticate`, `requireOwnership` |
+| `onboarding`, `guide` and `property` routes | `property/ownership.ts` | The `PropertyOwnershipLookup` behind `requireOwnership` |
+| `property` service | `locality` | `LocalityService` and `resolveTenantHost` for new properties |
+| `chatmodule` (skimmed) | `chat` | `ChatProvider.reply` |
+| `wiring.ts` | `chat`, `ratelimit/memoryStore`, every module | Composition root; `resolveChatProvider` |
+| `jobs/expireEvents.ts` | `event` repository and service, `db/prismaClient` | The hourly sweep |
+| every module | `lib/errors.ts`, `lib/logger.ts` | Error envelope, redaction |
+
+No cycle: `onboarding` depends on `guide`'s port, never the other way.
+
+## Internal Module Dependencies in the Places Area (verified at `ce69629`; not re-verified at `80ca393`)
 
 | From | To | Why |
 |---|---|---|
@@ -44,13 +61,31 @@ The developer confirmed at `ce69629` that the root package does not import `admi
 |---|---|
 | PostgreSQL | All domain modules through Prisma ports. It has **no PostGIS**, verified at `ce69629`. |
 | Stripe | `subscription` |
-| Chat provider | `chatmodule` (null provider at `76d190d`) |
+| Chat provider | `chatmodule`. **Still the null provider at `80ca393`**: no vendor, no SDK. |
 | OTLP collector | `app-runtime` (opt-in) |
 | AWS Secrets Manager | Container startup |
 
 **Not depended on (verified at `ce69629` for this intent's needs):** no map or tile provider, no geocoding service, no timezone database service beyond runtime IANA support, and no search or spatial index.
 
-## Dependencies for Intent `260927-places-filters`
+## Dependencies for Intent `261014-guide-import-wizard` (verified at `80ca393`)
+
+What the import wizard depends on, and what exists for each:
+
+| Need | Depends on | Status at `80ca393` | What it would add |
+|---|---|---|---|
+| Receive a file of about 10 MB | An upload parser and a route-scoped body limit | **Absent.** 1 MiB default, no multipart. | `@fastify/multipart` (or a raw-body route), a new runtime dependency that must pass `npm audit --audit-level=high` |
+| Extract text from a PDF | A PDF library, or the AI service reading the document directly | **Absent** | Either a parser dependency or a document-capable model call |
+| Read the content with AI | Bedrock (or another provider) | **Absent.** No SDK, no IAM grant, no VPC endpoint. | `@aws-sdk/client-bedrock-runtime`; `bedrock:InvokeModel` on the chosen model and inference-profile ARNs; traffic through NAT unless an endpoint is added |
+| Run the read off the request path | A worker or job mechanism | **Absent in the API.** Only the scheduled `expireEvents` task. | In-process work (killed by deploys and scale-in) or a new task type; either way, status persisted in Postgres |
+| Persist the draft and job status | A table | **Absent** | A new model and migration, cascading from `Property` |
+| Write approved sections | `GuideContent.sections` (live) or `GuideSection` (unused) | **Decision needed** | See `architecture.md` § The two section stores |
+| Write approved property details | `Property` columns through `parsePropertyDetails` | **Available** | Reuse; no column for door or alarm codes |
+| Cap spend per host per month | A cross-task counter | **Absent.** The rate-limit store is per process and keyed on the ALB address. | A persisted counter in Postgres |
+| Keep secrets out of logs | `LOG_REDACT_PATHS` | **Incomplete** | New redaction paths, no raw `err` logging on the import path |
+
+This is a new block of backend work for the frontend-and-backend effort, on top of the follow-ups earlier intents already recorded. Recorded practice asks for the running total rather than this block alone.
+
+## Dependencies for Intent `260927-places-filters` (from `ce69629`; not re-verified at `80ca393`)
 
 These are the prerequisites the Places filters depend on, in the order a plan would need them:
 
@@ -70,11 +105,8 @@ This adds to the backend follow-up total. The frontend intent's backend follow-u
 - a richer owner catalogue projection;
 - a production write path for coordinates, hours and price.
 
-## Dependency Hygiene *(carried forward, not re-verified)*
+## Dependency Hygiene
 
-At `76d190d`:
-- There were four independent lockfiles.
-- `npm audit --audit-level=high` was blocking in CI.
-- Every action was SHA-pinned.
-- No Dependabot or Renovate was configured.
-- Direct dependency counts were small: 12 runtime packages in u1 and 4 in u2.
+- `npm audit --audit-level=high` is blocking in the `backend-api` CI job (verified at `80ca393`).
+- u1 still has **12 direct runtime packages** (verified at `80ca393`); u2 had 4 at `76d190d`.
+- *(Carried forward from `76d190d`, not re-verified:)* four independent lockfiles; every action SHA-pinned; no Dependabot or Renovate.

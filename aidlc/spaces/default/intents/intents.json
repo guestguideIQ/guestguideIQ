@@ -36,5 +36,16 @@
       "guestguideiq-frontend"
     ],
     "status": "complete"
+  },
+  {
+    "uuid": "01a13873-6d22-7540-b3b5-704bdef396f8",
+    "slug": "guide-import-wizard",
+    "dirName": "261014-guide-import-wizard",
+    "scope": "feature",
+    "repos": [
+      "guestguideiq-app",
+      "guestguideiq-frontend"
+    ],
+    "status": "in-flight"
   }
 ]
